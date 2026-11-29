@@ -53,10 +53,10 @@
   db_disconnect               = c("con"),
   format_citations            = c("retrieved_chunks", "format", "lang"),
   read_fordead_dieback_mask   = c("con", "zone_id", "run_id", "cache_dir", "apply_zone_mask",
-                                  "mask_polygon"),
+                                  "mask_polygon", "source_s2"),
   read_fordead_layer          = c("con", "zone_id", "layer", "run_id", "cache_dir",
-                                  "apply_zone_mask", "mask_polygon"),
-  reconfort_cache_manifest    = c("cache_dir", "zone_id", "run_id", "include_range")
+                                  "apply_zone_mask", "mask_polygon", "source_s2"),
+  reconfort_cache_manifest    = c("cache_dir", "zone_id", "run_id", "include_range", "source_s2")
 )
 
 # Fonctions utilisees par les tests de nemetonmcp seulement (signature).

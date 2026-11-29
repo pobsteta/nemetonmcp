@@ -98,7 +98,7 @@
 .RASTER_MAX_PX <- 1600L
 # Format des entrees du manifeste : a augmenter quand il change, pour que le
 # cache des couches (cle `cle`) ne resserve pas d'anciennes entrees.
-.FORMAT_RASTERS <- 4L
+.FORMAT_RASTERS <- 5L
 # Contexte hors des unites de gestion : les rasters de suivi couvrent toute
 # la zone de suivi (bien plus large que la foret). Les pixels au-dela des UG
 # (plus une marge, pour garder les pixels de bordure) sont peints en gris
@@ -160,15 +160,79 @@
        format = format, unite = unite)
 }
 
+# Dossiers du suivi sanitaire dans `cache/layers` : l'ancien nom de chaque
+# methode, et la source sur laquelle elle est calee quand le projet n'en
+# donne pas (nemeton, s2_source_resoudre()).
+.DOSSIERS_SANTE <- c(fordead = "fordead", fast = "fast_alert_mask", reconfort = "reconfort")
+.SOURCE_DEFAUT_SANTE <- c(fordead = "sen2cor", fast = "sen2cor", reconfort = "theia")
+.SOURCES_S2 <- c("sen2cor", "theia")
+
+# Source Sentinel-2 du projet (`metadata.json` : `source_s2`), ou NULL : chaque
+# methode prend alors sa source par defaut.
+.source_s2_projet <- function(chemin) {
+  meta <- tryCatch(suppressWarnings(jsonlite::read_json(file.path(chemin, "metadata.json"))),
+                   error = function(e) list())
+  s <- meta$source_s2
+  if (is.character(s) && length(s) == 1L && !is.na(s) && s %in% .SOURCES_S2) s else NULL
+}
+
+# Disposition des dossiers du suivi sanitaire d'un projet : `par_source`
+# (`<dossier>_sen2cor`, `<dossier>_theia`, apres la migration du coeur) ou
+# ancienne. Detectee projet par projet, jamais d'apres l'option du processus
+# (nemetonmcp tourne dans le sien, ou elle n'est pas allumee) : le marqueur
+# `.migration_source_s2.json` existe, ou un dossier suffixe existe alors que
+# l'ancien est absent.
+.disposition_sante <- function(chemin) {
+  lay <- file.path(chemin, "cache", "layers")
+  if (file.exists(file.path(lay, ".migration_source_s2.json"))) return("par_source")
+  for (d in .DOSSIERS_SANTE) {
+    suffixes <- file.path(lay, paste0(d, c("_sen2cor", "_theia")))
+    if (any(dir.exists(suffixes)) && !dir.exists(file.path(lay, d))) return("par_source")
+  }
+  "ancienne"
+}
+
+# Dossier d'une methode de sante (`fordead`, `fast`, `reconfort`) pour une
+# disposition et une source donnees : la seule fonction qui porte ces noms.
+# Ancienne disposition : le dossier sans suffixe. Par source : le dossier de la
+# source du projet (ou, a defaut, de la source par defaut de la methode), avec
+# l'ancien emplacement en repli s'il existe seul. Rend aussi la source
+# effective (NULL en ancienne disposition sans source dans `metadata.json`).
+.dossier_sante <- function(chemin, methode, disposition = .disposition_sante(chemin),
+                           source = .source_s2_projet(chemin)) {
+  lay <- file.path(chemin, "cache", "layers")
+  ancien <- file.path(lay, .DOSSIERS_SANTE[[methode]])
+  if (!identical(disposition, "par_source")) return(list(dossier = ancien, source = source))
+  eff <- source %||% .SOURCE_DEFAUT_SANTE[[methode]]
+  d <- paste0(ancien, "_", eff)
+  if (!dir.exists(d) && dir.exists(ancien)) d <- ancien
+  list(dossier = d, source = eff)
+}
+
+# Tous les dossiers de la methode que la disposition peut porter (pour
+# retrouver la zone de suivi quand `metadata.json` ne la donne pas).
+.dossiers_sante_candidats <- function(chemin, disposition) {
+  lay <- file.path(chemin, "cache", "layers")
+  ancien <- file.path(lay, .DOSSIERS_SANTE)
+  if (identical(disposition, "par_source")) c(ancien, paste0(ancien, "_sen2cor"), paste0(ancien, "_theia")) else ancien
+}
+
+# Execute `expr` avec l'option `nemeton.dossiers_par_source` calee sur la
+# disposition du projet, puis la remet comme elle etait (y compris absente).
+.avec_disposition <- function(disposition, expr) {
+  old <- options(nemeton.dossiers_par_source = identical(disposition, "par_source"))
+  on.exit(options(old), add = TRUE)
+  expr
+}
+
 # Rasters FORDEAD, FAST et RECONFORT d'un projet : zone de suivi tiree de
 # metadata.json (`monitoring_zone_id`), comme dans l'application.
-.zone_suivi <- function(chemin) {
+.zone_suivi <- function(chemin, disposition = .disposition_sante(chemin)) {
   meta <- tryCatch(jsonlite::read_json(file.path(chemin, "metadata.json")), error = function(e) list())
   z <- suppressWarnings(as.integer(meta$monitoring_zone_id %||% NA))
   if (!is.na(z)) return(z)
   # Repli : la zone dont un dossier de cache existe.
-  d <- list.files(file.path(chemin, "cache", "layers", c("fordead", "fast_alert_mask", "reconfort")),
-                  pattern = "^zone_[0-9]+$")
+  d <- list.files(.dossiers_sante_candidats(chemin, disposition), pattern = "^zone_[0-9]+$")
   if (length(d)) as.integer(sub("^zone_", "", d[1])) else NA_integer_
 }
 
@@ -187,22 +251,30 @@
   absentes <- list()
   ajouter <- function(x) couches[[x$id]] <<- x
   lay <- file.path(chemin, "cache", "layers")
-  zone <- .zone_suivi(chemin)
+  disp <- .disposition_sante(chemin)
+  src_projet <- .source_s2_projet(chemin)
+  zone <- .zone_suivi(chemin, disp)
+  d_fd <- .dossier_sante(chemin, "fordead", disp, src_projet)
+  d_fa <- .dossier_sante(chemin, "fast", disp, src_projet)
+  d_rc <- .dossier_sante(chemin, "reconfort", disp, src_projet)
 
   # FORDEAD : masque de severite 0-4 (classe 0 transparente) et date de
   # premiere anomalie ; la frise montre la severite des pixels detectes
   # avant chaque date (meme filtrage cumulatif que l'application).
-  cd <- file.path(lay, "fordead")
-  sev <- if (!is.na(zone) && dir.exists(cd)) tryCatch(
-    nemeton::read_fordead_dieback_mask(NULL, zone_id = zone, cache_dir = cd), error = function(e) NULL)
+  cd <- d_fd$dossier
+  sev <- if (!is.na(zone) && dir.exists(cd)) tryCatch(.avec_disposition(disp,
+    nemeton::read_fordead_dieback_mask(NULL, zone_id = zone, cache_dir = cd, source_s2 = src_projet)),
+    error = function(e) NULL)
   if (!is.null(sev)) {
-    fa <- tryCatch(nemeton::read_fordead_layer(NULL, zone_id = zone, layer = "first_anomaly", cache_dir = cd),
-                   error = function(e) NULL)
+    fa <- tryCatch(.avec_disposition(disp,
+      nemeton::read_fordead_layer(NULL, zone_id = zone, layer = "first_anomaly", cache_dir = cd,
+                                  source_s2 = src_projet)),
+      error = function(e) NULL)
     leg <- .legende_classes(0:4, tx$sev, .COULEURS_SEVERITE, transparentes = 0)
     src_fd <- list.files(file.path(cd, paste0("zone_", zone)), recursive = TRUE, full.names = TRUE)
     ajouter(list(id = "fordead_severite", theme = "sante", libelle = tx$fordead_severite,
                  source = "FORDEAD (nemeton, Sentinel-2)", lire = function() sev, legende = leg,
-                 sources = src_fd,
+                 sources = src_fd, source_s2 = d_fd$source,
                  premiere = fa,
                  frise = if (!is.null(fa)) function(date) {
                    jours <- as.numeric(as.Date(date))
@@ -213,6 +285,7 @@
       if (all(is.finite(rng))) {
         ajouter(list(id = "fordead_premiere_anomalie", theme = "sante", libelle = tx$fordead_premiere,
                      source = "FORDEAD (nemeton, Sentinel-2)", lire = function() fa, sources = src_fd,
+                     source_s2 = d_fd$source,
                      legende = .legende_continue(rng[1], rng[2], "RdYlBu", inverser = TRUE, format = "date")))
       }
     }
@@ -220,7 +293,7 @@
 
   # FAST : masques d'alerte en quartiles 1-4, un par indice et par mode ; le
   # plus recent de chaque.
-  fast <- if (!is.na(zone)) list.files(file.path(lay, "fast_alert_mask", paste0("zone_", zone)),
+  fast <- if (!is.na(zone)) list.files(file.path(d_fa$dossier, paste0("zone_", zone)),
                                        pattern = "^fast_alert_[A-Z]+_[a-z]+_.*\\.tif$", full.names = TRUE)
   if (length(fast)) {
     cle <- sub("^fast_alert_([A-Z]+)_([a-z]+)_.*$", "\\1|\\2", basename(fast))
@@ -232,20 +305,26 @@
       ajouter(list(id = tolower(paste("fast", p[1], p[2], sep = "_")), theme = "sante",
                    libelle = sprintf(tx$fast, p[1], p[2]), source = "FAST (nemeton, Sentinel-2)",
                    lire = local({ f <- f; function() terra::rast(f) }), sources = f,
+                   source_s2 = d_fa$source,
                    legende = .legende_classes(0:4, c(tx$sev[1], tx$fast_cl), c(NA, .COULEURS_FAST), transparentes = 0),
                    date = format(file.mtime(f), "%Y-%m-%d")))
     }
   } else absentes$fast <- tx$absente$fast
 
   # RECONFORT : couches et palettes du manifeste du coeur.
+  # Le coeur choisit lui-meme la racine `reconfort_<source>` : on lui donne
+  # l'ancien chemin et la source du projet.
   rc <- file.path(lay, "reconfort")
-  man <- if (!is.na(zone) && dir.exists(rc)) tryCatch(
-    nemeton::reconfort_cache_manifest(rc, zone_id = zone), error = function(e) NULL)
+  racines_rc <- unique(c(rc, file.path(lay, c("reconfort_sen2cor", "reconfort_theia"))))
+  man <- if (!is.na(zone) && any(dir.exists(racines_rc))) tryCatch(.avec_disposition(disp,
+    nemeton::reconfort_cache_manifest(rc, zone_id = zone, source_s2 = src_projet)),
+    error = function(e) NULL)
+  src_rc <- (if (is.data.frame(man)) attr(man, "source_s2")) %||% d_rc$source
   n_rec <- 0L
   if (is.data.frame(man) && nrow(man)) {
     for (i in seq_len(nrow(man))) {
       m <- man[i, ]
-      f <- Filter(file.exists, c(file.path(lay, m$path), file.path(rc, m$path), m$path))[1]
+      f <- Filter(file.exists, c(file.path(lay, m$path), file.path(racines_rc, m$path), m$path))[1]
       if (is.na(f) || !nzchar(f %||% "")) next
       annee <- regmatches(m$path, regexpr("(19|20)[0-9]{2}(?=[^0-9]*\\.tif$)", m$path, perl = TRUE))
       leg <- if (isTRUE(m$categorical)) {
@@ -259,6 +338,7 @@
       ajouter(list(id = id, theme = "sante",
                    libelle = tx[[id]] %||% id, source = "RECONFORT (nemeton, DSF)",
                    lire = local({ f <- f; function() terra::rast(f)[[1]] }), sources = f,
+                   source_s2 = src_rc,
                    legende = leg, date = if (length(annee)) annee else NULL))
       n_rec <- n_rec + 1L
     }
@@ -537,7 +617,7 @@
 # Entree du manifeste d'une couche, sans les fonctions de lecture.
 .entree_couche <- function(cc, rendu, image, extra = list()) {
   c(list(id = cc$id, theme = cc$theme, libelle = cc$libelle, source = cc$source,
-         date = cc$date, legende = cc$legende, image = image,
+         date = cc$date, source_s2 = cc$source_s2, legende = cc$legende, image = image,
          emprise = rendu$emprise, largeur = rendu$largeur, hauteur = rendu$hauteur), extra)
 }
 
@@ -623,7 +703,7 @@ vue_rasters <- function(projet, couche = NULL, date = NULL, langue = "fr",
   images <- character()
   entrees <- lapply(cat_r$couches, function(cc) {
     cle <- paste(.FORMAT_RASTERS, .cle_fichiers(cc$sources), cle_ug, max_px, langue,
-                 as.character(utils::packageVersion("nemetonmcp")), sep = "|")
+                 cc$source_s2 %||% "", as.character(utils::packageVersion("nemetonmcp")), sep = "|")
     e <- avant[[cc$id]]
     imgs <- file.path(dossier, c(e$image, vapply(e$frise %||% list(), function(x) x$image %||% "", "")))
     if (!is.null(e) && identical(e$cle, cle) && length(e$image) && all(file.exists(imgs))) {
