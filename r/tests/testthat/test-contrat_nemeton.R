@@ -2,7 +2,7 @@
 #
 # ## Ce que nemetonmcp lit dans nemeton
 #
-# `nemetonmcp` appelle 14 fonctions exportees du coeur `nemeton` (toujours en
+# `nemetonmcp` appelle 15 fonctions exportees du coeur `nemeton` (toujours en
 # `nemeton::nom()`, declare dans `Imports` de r/DESCRIPTION), et lit des
 # colonnes dans deux tables qu'il rend :
 #
@@ -17,7 +17,9 @@
 #   R/connaissances.R  db_connect, db_disconnect,                   -
 #                      retrieve_knowledge, format_citations
 #   R/rasters.R        read_fordead_dieback_mask,                   manifeste RECONFORT (colonnes
-#                      read_fordead_layer, reconfort_cache_manifest ci-dessous)
+#                      read_fordead_layer, reconfort_cache_manifest ci-dessous) ; attributs
+#                      read_fast_alert_mask, s2_disposition_projet  source_s2 et source_s2_repli
+#                                                                   (projet range par source)
 #
 # Les tests de nemetonmcp (test-connaissances.R) utilisent en outre
 # `nemeton::enable_rag()` et `nemeton::ingest_knowledge_document()` (arguments
@@ -56,6 +58,8 @@
                                   "mask_polygon", "source_s2"),
   read_fordead_layer          = c("con", "zone_id", "layer", "run_id", "cache_dir",
                                   "apply_zone_mask", "mask_polygon", "source_s2"),
+  read_fast_alert_mask        = c("con", "zone_id", "run_id", "cache_dir", "apply_zone_mask",
+                                  "mask_polygon", "source_s2"),
   reconfort_cache_manifest    = c("cache_dir", "zone_id", "run_id", "include_range", "source_s2"),
   s2_disposition_projet       = c("cache_layers_dir")
 )
@@ -82,8 +86,8 @@
 
 .contrat_nemeton_noms <- function() names(.contrat_nemeton_fonctions)
 
-test_that("le contrat nemeton compte 14 fonctions, sans doublon", {
-  expect_length(.contrat_nemeton_noms(), 14L)
+test_that("le contrat nemeton compte 15 fonctions, sans doublon", {
+  expect_length(.contrat_nemeton_noms(), 15L)
   expect_false(anyDuplicated(.contrat_nemeton_noms()) > 0L)
 })
 
@@ -111,6 +115,32 @@ test_that("reconfort_cache_manifest() porte les colonnes lues par le rendu des r
   man <- nemeton::reconfort_cache_manifest(d, zone_id = "z")
   expect_s3_class(man, "data.frame")
   expect_true(all(.contrat_nemeton_colonnes_manifeste %in% names(man)))
+})
+
+test_that("les lecteurs du coeur disent la source lue et le repli (nemeton 2026.12.1, mission 124)", {
+  # Projet range par source, declare theia, resultats seulement en sen2cor.
+  lay <- file.path(withr::local_tempdir(), "cache", "layers")
+  r <- terra::rast(nrows = 2, ncols = 2, xmin = 0, xmax = 20, ymin = 0, ymax = 20, crs = "EPSG:2154")
+  terra::values(r) <- 1:4
+  for (x in list(c("fordead_sen2cor", "dieback_mask_20260101T000000.tif"),
+                 c("fast_alert_mask_sen2cor", "fast_alert_NDVI_count_a.tif"),
+                 c("reconfort_sen2cor", "reconfort_mask_r1.tif"))) {
+    dir.create(file.path(lay, x[1], "zone_7"), recursive = TRUE)
+    terra::writeRaster(r, file.path(lay, x[1], "zone_7", x[2]))
+  }
+  writeLines("{}", file.path(lay, ".migration_source_s2.json"))
+  withr::local_options(list(nemeton.dossiers_par_source = TRUE))
+  lus <- list(
+    nemeton::read_fordead_dieback_mask(NULL, zone_id = 7, cache_dir = file.path(lay, "fordead"),
+                                       source_s2 = "theia"),
+    nemeton::read_fast_alert_mask(NULL, zone_id = 7, run_id = "NDVI_count_a",
+                                  cache_dir = file.path(lay, "fast_alert_mask"), source_s2 = "theia"),
+    nemeton::reconfort_cache_manifest(file.path(lay, "reconfort"), zone_id = 7, source_s2 = "theia"))
+  for (x in lus) {
+    expect_false(is.null(x))
+    expect_identical(attr(x, "source_s2"), "sen2cor")
+    expect_true(attr(x, "source_s2_repli"))
+  }
 })
 
 test_that("les objets internes simules par les tests existent", {
