@@ -47,6 +47,11 @@
 #' @param secret Key signing download links (`NEMETON_MCP_SECRET`). Without
 #'   it, a random key is drawn at start-up and links die with the process.
 #' @param duree_lien Lifetime of a download link in seconds (default 3600).
+#' @param url_app Public base URL of nemetonshiny, when the app is served
+#'   for the connector's users (`NEMETON_MCP_APP_URL`, e.g.
+#'   `https://app.example.org`). Empty by default: the app is not served,
+#'   and `url_app` answers the error `app_indisponible` instead of a
+#'   `127.0.0.1` link that leads nowhere for a remote user.
 #' @details Each `NEMETON_MCP_*` variable falls back, with a warning, on the
 #'   `NEMETON_CLAUDE_*` variable of the same name used before version 0.8.0.
 #' @return A list.
@@ -58,7 +63,8 @@ config_distant <- function(url = .env_mcp("URL"),
                            roles_ecriture = .liste_env("ROLES_ECRITURE", "gestionnaire,admin"),
                            isolation = .env_mcp("ISOLATION", "collectif"),
                            secret = .env_mcp("SECRET"),
-                           duree_lien = 3600) {
+                           duree_lien = 3600,
+                           url_app = .env_mcp("APP_URL")) {
   url <- sub("/+$", "", url)
   issuer <- sub("/+$", "", issuer)
   if (!nzchar(url)) .abort("NEMETON_MCP_URL manquante (URL publique du serveur).", "nemetonmcp_config")
@@ -72,7 +78,8 @@ config_distant <- function(url = .env_mcp("URL"),
   }
   list(url = url, ressource = paste0(url, "/mcp"), issuer = issuer, audience = audience,
        roles_lecture = roles_lecture, roles_ecriture = unique(roles_ecriture),
-       isolation = isolation, secret = secret, duree_lien = as.numeric(duree_lien))
+       isolation = isolation, secret = secret, duree_lien = as.numeric(duree_lien),
+       url_app = sub("/+$", "", url_app %||% ""))
 }
 
 # Outils qui ecrivent : reserves aux roles d'ecriture. Tout outil absent de
@@ -321,22 +328,101 @@ config_distant <- function(url = .env_mcp("URL"),
       "Outil %s r\u00e9serv\u00e9 aux r\u00f4les : %s.", outil, roles)))
   }
 
+  # url_app de nemetonshiny rend un lien vers 127.0.0.1 : sans application
+  # servie (NEMETON_MCP_APP_URL vide), on repond un message clair au lieu
+  # d'un lien qui ne mene nulle part chez un utilisateur distant.
+  app_servie <- nzchar(config$url_app %||% "")
+  if (identical(methode, "tools/call") && identical(outil, "url_app") && !app_servie) {
+    return(.resultat_outil(message$id, .app_indisponible()))
+  }
+
   restaurer <- .entrer_contexte(utilisateur, config)
   on.exit(restaurer(), add = TRUE)
   rep <- transmettre(.rejouer(req, corps))
 
   if (identical(rep$status, 200L) && is.character(rep$body) && nzchar(rep$body)) {
-    if (identical(methode, "tools/list")) rep$body <- .filtrer_liste(rep$body, permis)
+    if (identical(methode, "initialize")) rep$body <- .ajouter_avertissement(rep$body)
+    if (identical(methode, "tools/list")) rep$body <- .filtrer_liste(rep$body, permis, app_servie)
     if (identical(methode, "tools/call")) rep$body <- .urls_resultat(rep$body, config)
+    if (identical(methode, "tools/call") && identical(outil, "url_app")) {
+      rep$body <- .url_app_publique(rep$body, config$url_app)
+    }
   }
   rep
 }
 
-.filtrer_liste <- function(corps, permis) {
+# Avertissement de l'ADR 0002 de la plateforme (nemetonplateforme,
+# docs/adr/0002-ia-ouverte-a-tous.md) : les donnees de projet lues par l'IA
+# passent chez le fournisseur du client IA de l'utilisateur. Texte de
+# reference : deploiement/avertissement.md (un test verifie l'accord). Il
+# accompagne la reponse `initialize` (champ `instructions` du protocole MCP),
+# que le client transmet a son modele.
+.AVERTISSEMENT_CONNECTEUR <- paste(
+  "N\u00e9m\u00e9ton : projets forestiers, indicateurs et vues cartographiques.",
+  "Avertissement : les donn\u00e9es de projet que ce connecteur rend \u00e0 l'IA",
+  "passent chez le fournisseur du client IA de l'utilisateur (Anthropic pour Claude),",
+  "selon les conditions de ce fournisseur. N\u00e9m\u00e9ton ne choisit pas ce fournisseur.",
+  "Le dire \u00e0 l'utilisateur avant de lire ses donn\u00e9es pour la premi\u00e8re fois",
+  "dans une conversation.")
+
+# Ajoute l'avertissement aux instructions de la reponse `initialize` (apres
+# celles de mcptools, s'il y en a). Pure, testee.
+.ajouter_avertissement <- function(corps) {
+  x <- tryCatch(jsonlite::fromJSON(corps, simplifyVector = FALSE), error = function(e) NULL)
+  if (!is.list(x) || !is.list(x$result)) return(corps)
+  avant <- x$result$instructions
+  x$result$instructions <- if (is.character(avant) && nzchar(avant)) {
+    paste(avant, .AVERTISSEMENT_CONNECTEUR, sep = "\n\n")
+  } else .AVERTISSEMENT_CONNECTEUR
+  .json(x)
+}
+
+# Resultat d'outil JSON-RPC rendu par le connecteur lui-meme (sans passer
+# par mcptools), marque en erreur.
+.resultat_outil <- function(id, texte) {
+  .reponse(200L, list(jsonrpc = "2.0", id = id,
+                      result = list(content = list(list(type = "text", text = texte)),
+                                    isError = TRUE)))
+}
+
+# Erreur `app_indisponible` (meme forme que les autres erreurs d'outil).
+.app_indisponible <- function() {
+  e <- rlang::error_cnd(
+    class = c("nemetonmcp_app_indisponible", "nemetonmcp_erreur"),
+    message = paste("L'application nemetonshiny n'est pas servie par ce connecteur distant :",
+                    "aucun lien vers elle ne peut \u00eatre donn\u00e9."))
+  .erreur_mcp(e)
+}
+
+.NOTE_URL_APP <- paste(" Remote connector: the nemetonshiny app is not served by this server;",
+                       "this tool returns the error app_indisponible. Use the views instead.")
+
+# Liste des outils filtree par les droits ; sans application servie, la
+# description de url_app le dit.
+.filtrer_liste <- function(corps, permis, app_servie = TRUE) {
   x <- jsonlite::fromJSON(corps, simplifyVector = FALSE)
   if (!is.null(x$result$tools)) {
     x$result$tools <- Filter(function(t) t$name %in% permis, x$result$tools)
+    if (!app_servie) {
+      x$result$tools <- lapply(x$result$tools, function(t) {
+        if (identical(t$name, "url_app")) t$description <- paste0(t$description %||% "", .NOTE_URL_APP)
+        t
+      })
+    }
   }
+  .json(x)
+}
+
+# Lien de url_app : la base locale (http://127.0.0.1:<port>) remplacee par
+# l'URL publique de l'application. Pure, testee.
+.url_app_publique <- function(corps, base) {
+  x <- tryCatch(jsonlite::fromJSON(corps, simplifyVector = FALSE), error = function(e) NULL)
+  contenu <- x$result$content
+  if (!length(contenu) || !identical(contenu[[1]]$type, "text")) return(corps)
+  r <- tryCatch(jsonlite::fromJSON(contenu[[1]]$text, simplifyVector = FALSE), error = function(e) NULL)
+  if (!is.list(r) || !is.character(r$url)) return(corps)
+  r$url <- sub("^https?://(127\\.0\\.0\\.1|localhost)(:[0-9]+)?", base, r$url)
+  x$result$content[[1]]$text <- .json(r)
   .json(x)
 }
 
@@ -435,6 +521,21 @@ serveur_mcp_distant <- function(host = "127.0.0.1",
   aud <- paste(config$audience, collapse = ", ")
   cli::cli_inform(c("Connecteur nemeton distant : {config$ressource}",
                     i = "\u00c9coute sur http://{host}:{port} ; jetons \u00e9mis par {config$issuer} (aud {aud}).",
-                    i = "Isolation : {config$isolation}."))
+                    i = "Isolation : {config$isolation}.",
+                    i = if (nzchar(config$url_app)) "Application nemetonshiny : {config$url_app}."
+                        else "Application nemetonshiny non servie : url_app rend app_indisponible.",
+                    i = "Journal des dur\u00e9es : {.journal_au_demarrage()}."))
   httpuv::service(Inf)
+}
+
+# Chemin du journal, verifie des le demarrage : un dossier non inscriptible
+# est signale tout de suite (voir .avertir_journal()), pas au premier appel.
+.journal_au_demarrage <- function(chemin = .chemin_journal()) {
+  if (is.null(chemin)) return("coup\u00e9")
+  d <- dirname(chemin)
+  suppressWarnings(dir.create(d, recursive = TRUE, showWarnings = FALSE))
+  if (!dir.exists(d) || file.access(d, 2) != 0) {
+    .avertir_journal(chemin, simpleError(sprintf("dossier %s absent ou non inscriptible", d)))
+  }
+  chemin
 }

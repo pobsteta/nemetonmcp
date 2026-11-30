@@ -1,0 +1,26 @@
+# Service systemd de Keycloak de production (archive officielle dans
+# /opt/keycloak, utilisateur systeme keycloak). Voir deploiement/README.md,
+# etape 4. Copier en /etc/systemd/system/keycloak.service, puis :
+#   systemctl daemon-reload && systemctl enable --now keycloak
+[Unit]
+Description=Keycloak (realm nemeton)
+After=network-online.target postgresql.service
+Wants=network-online.target
+Requires=postgresql.service
+
+[Service]
+User=keycloak
+Group=keycloak
+# --optimized : la configuration de construction a ete figee par
+# `kc.sh build` (README, etape 4) ; relancer `kc.sh build` apres toute
+# modification de db=..., health-enabled ou d'une mise a jour de Keycloak.
+ExecStart=/opt/keycloak/bin/kc.sh start --optimized
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

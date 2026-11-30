@@ -1,8 +1,30 @@
-# Proxy HTTPS devant le connecteur nemeton distant. Caddy obtient et
-# renouvelle seul le certificat (Let's Encrypt) : le nom doit pointer vers
-# cette machine et les ports 80 et 443 être ouverts.
-nemeton.example.org {
+# Proxy HTTPS du VPS : le connecteur nemeton et Keycloak, sur la meme machine.
+# Caddy obtient et renouvelle seul les certificats (Let's Encrypt) : chaque nom
+# doit pointer vers cette machine (enregistrements DNS A et AAAA) et les ports
+# 80 et 443 etre ouverts.
+# <domaine> : le domaine dedie que Pascal achete. Remplacer les deux
+# occurrences avant de copier ce fichier en /etc/caddy/Caddyfile, puis :
+#   caddy validate --config /etc/caddy/Caddyfile && systemctl reload caddy
+#
+# Pas de directive `log` : les journaux d'acces ecriraient les liens de
+# telechargement signes (valables une heure, sans compte).
+
+# Connecteur MCP (nemetonmcp::serveur_mcp_distant, deploiement/nemetonmcp.service).
+mcp.<domaine> {
 	encode gzip
 	# Le serveur R n'ecoute qu'en local, en HTTP.
 	reverse_proxy 127.0.0.1:8765
+}
+
+# Keycloak de production (deploiement/keycloak/keycloak.conf.exemple),
+# realm nemeton. Il n'ecoute qu'en local, en HTTP ; Caddy lui transmet les
+# en-tetes X-Forwarded-* (proxy-headers=xforwarded).
+auth.<domaine> {
+	encode gzip
+	# Console d'administration et realm master fermes depuis Internet : on
+	# administre par un tunnel SSH (README, etape 4). Les pages du realm
+	# nemeton (connexion, jetons, JWKS) restent publiques.
+	@admin path /admin /admin/* /realms/master /realms/master/*
+	respond @admin 404
+	reverse_proxy 127.0.0.1:8080
 }

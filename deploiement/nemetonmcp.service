@@ -1,5 +1,5 @@
 # Service systemd du connecteur nemeton distant.
-# /etc/systemd/system/nemetonmcp.service, puis :
+# Installe par deploiement/installer.sh dans /etc/systemd/system/, puis :
 #   systemctl daemon-reload && systemctl enable --now nemetonmcp
 [Unit]
 Description=Connecteur MCP nemeton (HTTP, Keycloak)
@@ -9,16 +9,37 @@ Wants=network-online.target
 [Service]
 User=nemeton
 Group=nemeton
+# Paquets R figes, installes par installer.sh hors du home.
+Environment=R_LIBS=/opt/nemetonmcp/library
+# Le home est en lecture seule (ProtectHome) : caches, donnees et journal de
+# R (tools::R_user_dir de nemeton, nemetonshiny et nemetonmcp) vont sous
+# /var/lib/nemetonmcp, que systemd cree au demarrage (StateDirectory) pour
+# l'utilisateur nemeton. /etc/nemetonmcp.env peut les redefinir : une
+# variable de EnvironmentFile l'emporte sur celle de Environment.
+StateDirectory=nemetonmcp
+StateDirectoryMode=0750
+Environment=R_USER_CACHE_DIR=/var/lib/nemetonmcp/cache
+Environment=R_USER_DATA_DIR=/var/lib/nemetonmcp/data
+Environment=R_USER_CONFIG_DIR=/var/lib/nemetonmcp/config
+Environment=NEMETON_MCP_JOURNAL=/var/lib/nemetonmcp/journal/outils.jsonl
 EnvironmentFile=/etc/nemetonmcp.env
 ExecStart=/usr/bin/Rscript -e "nemetonmcp::serveur_mcp_distant()"
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true
 ProtectSystem=strict
-# Lecture seule plutot que masque : les paquets R installes dans ~/R restent lisibles.
 ProtectHome=read-only
-ReadWritePaths=/srv/nemeton
+ReadWritePaths=/srv/nemeton /var/lib/nemetonmcp
 PrivateTmp=true
+# Calculs detaches (lancer_calcul, lancer_froid_hiver, generer_rapport) :
+# nemetonshiny les lance par setsid, mais ils restent dans le groupe de
+# controle (cgroup) du service. Avec le KillMode par defaut (control-group),
+# un `systemctl restart` ou `stop` les tue. Decision de Pascal (2026-11-30) :
+# lecture seule au depart, sans calcul sur le VPS ; la ligne ci-dessous reste
+# donc commentee. Le jour ou les calculs viennent sur le VPS, KillMode=process
+# ne tue que le processus R principal et laisse finir les calculs ; prix a
+# payer : systemd ne nettoie plus les calculs orphelins (a surveiller).
+#KillMode=process
 
 [Install]
 WantedBy=multi-user.target

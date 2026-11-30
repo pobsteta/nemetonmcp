@@ -56,6 +56,11 @@ test_that("chercher_connaissances transmet filtres et seuil, puis met en forme",
   expect_equal(x$n_documents, 2)
   expect_match(x$citations, "Guide ch")
   expect_match(x$consigne, "^Citer")
+  expect_equal(recu$embed_provider, "mistral")
+
+  # Variable vide (exemple d'environnement) : mistral ; posee : suivie.
+  withr::with_envvar(c(NEMETON_MCP_RAG_EMBED = ""), expect_equal(.fournisseur_embedding(), "mistral"))
+  withr::with_envvar(c(NEMETON_MCP_RAG_EMBED = "openai"), expect_equal(.fournisseur_embedding(), "openai"))
 
   local_mocked_bindings(.recuperer_connaissances = function(con, ...) stop("NEMETON_MISTRAL_API_KEY absente"))
   e <- jsonlite::fromJSON(chercher_connaissances("Quelle essence ?"))

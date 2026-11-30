@@ -252,6 +252,99 @@ test_that("en mode isolation, chaque utilisateur a ses dossiers, restaures apres
   expect_equal(vu$projet_dir, "/avant")
 })
 
+test_that("sans application servie, url_app rend app_indisponible et le dit dans la liste", {
+  withr::local_envvar(NEMETON_MCP_APP_URL = NA, NEMETON_CLAUDE_APP_URL = NA)
+  cfg <- config_test()
+  expect_equal(cfg$url_app, "")
+  appele <- new.env()
+  transmettre <- function(req) { appele$oui <- TRUE; faux_mcp(cfg)(req) }
+  app <- .app_distant(cfg, verifier = .verificateur_jwt(cfg, cles = jwks), transmettre = transmettre)
+  r <- app$call(requete("/mcp", "POST", list(jsonrpc = "2.0", id = 8, method = "tools/call",
+                                             params = list(name = "url_app", arguments = list(projet = "p"))),
+                        jeton(roles = "lecteur")))
+  expect_equal(r$status, 200L)
+  x <- corps_json(r)
+  expect_equal(x$id, 8L)
+  expect_true(x$result$isError)
+  res <- jsonlite::fromJSON(x$result$content[[1]]$text, simplifyVector = FALSE)
+  expect_false(res$ok)
+  expect_equal(res$code, "app_indisponible")
+  expect_match(res$erreur, "nemetonshiny n'est pas servie")
+  expect_match(res$action, "nemetonshiny local")
+  expect_null(appele$oui)
+  # La description de url_app le dit au client.
+  r <- app$call(requete("/mcp", "POST", list(jsonrpc = "2.0", id = 9, method = "tools/list"), jeton(roles = "lecteur")))
+  outils <- corps_json(r)$result$tools
+  d <- Filter(function(t) identical(t$name, "url_app"), outils)[[1]]$description
+  expect_match(d, "app_indisponible")
+  expect_null(Filter(function(t) identical(t$name, "vue_atlas"), outils)[[1]]$description)
+})
+
+test_that("avec une application servie, url_app rend son URL publique", {
+  cfg <- config_test(url_app = "https://app.nemeton.test/")
+  expect_equal(cfg$url_app, "https://app.nemeton.test")
+  transmettre <- function(req) {
+    m <- jsonlite::fromJSON(rawToChar(req$rook.input$read()), simplifyVector = FALSE)
+    texte <- .json(list(ok = TRUE, projet = "p", url = "http://127.0.0.1:3838/?project=p&tab=synthesis"))
+    list(status = 200L, headers = list(`Content-Type` = "application/json"),
+         body = .json(list(jsonrpc = "2.0", id = m$id,
+                           result = list(content = list(list(type = "text", text = texte))))))
+  }
+  app <- .app_distant(cfg, verifier = .verificateur_jwt(cfg, cles = jwks), transmettre = transmettre)
+  r <- app$call(requete("/mcp", "POST", list(jsonrpc = "2.0", id = 10, method = "tools/call",
+                                             params = list(name = "url_app", arguments = list(projet = "p"))),
+                        jeton(roles = "lecteur")))
+  res <- jsonlite::fromJSON(corps_json(r)$result$content[[1]]$text, simplifyVector = FALSE)
+  expect_equal(res$url, "https://app.nemeton.test/?project=p&tab=synthesis")
+  # Une reponse qui n'est pas un lien passe telle quelle.
+  expect_equal(.url_app_publique("pas du json", "https://x"), "pas du json")
+})
+
+test_that("la reponse initialize porte l'avertissement de l'ADR 0002", {
+  cfg <- config_test()
+  transmettre <- function(req) {
+    m <- jsonlite::fromJSON(rawToChar(req$rook.input$read()), simplifyVector = FALSE)
+    list(status = 200L, headers = list(`Content-Type` = "application/json"),
+         body = .json(list(jsonrpc = "2.0", id = m$id,
+                           result = list(protocolVersion = "2025-06-18",
+                                         serverInfo = list(name = "r-mcptools")))))
+  }
+  app <- .app_distant(cfg, verifier = .verificateur_jwt(cfg, cles = jwks), transmettre = transmettre)
+  r <- app$call(requete("/mcp", "POST", list(jsonrpc = "2.0", id = 1, method = "initialize"),
+                        jeton(roles = "lecteur")))
+  x <- corps_json(r)
+  expect_equal(x$result$instructions, .AVERTISSEMENT_CONNECTEUR)
+  expect_match(x$result$instructions, "fournisseur du client IA de l'utilisateur", fixed = TRUE)
+  expect_equal(x$result$serverInfo$name, "r-mcptools")
+  # Des instructions deja presentes sont gardees, l'avertissement vient apres.
+  avec <- .json(list(jsonrpc = "2.0", id = 1, result = list(instructions = "Avant.")))
+  expect_equal(jsonlite::fromJSON(.ajouter_avertissement(avec))$result$instructions,
+               paste0("Avant.\n\n", .AVERTISSEMENT_CONNECTEUR))
+  expect_equal(.ajouter_avertissement("pas du json"), "pas du json")
+})
+
+test_that("l'avertissement du connecteur est celui de deploiement/avertissement.md", {
+  md <- testthat::test_path("..", "..", "..", "deploiement", "avertissement.md")
+  skip_if_not(file.exists(md), "deploiement/ absent (paquet construit)")
+  l <- readLines(md, encoding = "UTF-8", warn = FALSE)
+  bloc <- l[(grep("debut-avertissement-connecteur", l) + 1):(grep("fin-avertissement-connecteur", l) - 1)]
+  expect_equal(paste(bloc, collapse = " "), .AVERTISSEMENT_CONNECTEUR)
+  # Meme texte dans le realm Keycloak (bandeau et conditions).
+  realm <- jsonlite::fromJSON(testthat::test_path("..", "..", "..", "deploiement", "keycloak",
+                                                  "realm-nemeton.json"), simplifyVector = FALSE)
+  expect_true(grepl(realm$displayNameHtml, paste(l, collapse = "\n"), fixed = TRUE))
+  texte_md <- function(debut) {
+    i <- grep(debut, l, fixed = TRUE)[1]
+    j <- i + which(startsWith(l[(i + 1):length(l)], "> "))[1]
+    k <- j
+    while (k + 1 <= length(l) && startsWith(l[k + 1], "> ")) k <- k + 1
+    paste(sub("^> ", "", l[j:k]), collapse = " ")
+  }
+  expect_equal(realm$localizationTexts$fr$termsText, texte_md("**Fran\u00e7ais (`fr`)**"))
+  expect_equal(realm$localizationTexts$en$termsText, texte_md("**Anglais (`en`)**"))
+  expect_false(isTRUE(realm$registrationAllowed))
+})
+
 test_that("le verificateur accepte l'une des audiences listees", {
   v <- .verificateur_jwt(config_test(audience = c("nemeton-mcp", "nemeton-claude")), cles = jwks)
   expect_equal(v(jeton(aud = c("nemeton-mcp", "account")))$sub, "u-123")

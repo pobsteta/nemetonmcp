@@ -1,0 +1,51 @@
+{
+  "realm": "nemeton",
+  "enabled": true,
+  "displayName": "Néméton",
+  "displayNameHtml": "<strong>Néméton</strong><br><small>Les données de projet lues par l'IA passent chez le fournisseur de votre client IA.</small>",
+  "sslRequired": "external",
+  "registrationAllowed": false,
+  "registrationEmailAsUsername": false,
+  "rememberMe": false,
+  "verifyEmail": false,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "resetPasswordAllowed": false,
+  "editUsernameAllowed": false,
+  "bruteForceProtected": true,
+  "permanentLockout": false,
+  "failureFactor": 5,
+  "passwordPolicy": "length(12) and notUsername and notEmail",
+  "internationalizationEnabled": true,
+  "supportedLocales": [
+    "fr",
+    "en"
+  ],
+  "defaultLocale": "fr",
+  "roles": {
+    "realm": [
+      {
+        "name": "lecteur",
+        "description": "Lit les projets et ouvre les vues (connecteur nemeton)."
+      },
+      {
+        "name": "gestionnaire",
+        "description": "Lecteur, plus les ecritures : creer, calculer, exporter, plan d'actions."
+      },
+      {
+        "name": "admin",
+        "description": "Gestionnaire, plus l'administration de nemetonshiny."
+      }
+    ]
+  },
+  "localizationTexts": {
+    "fr": {
+      "termsTitle": "Vos données et votre client IA",
+      "termsText": "Néméton se pilote depuis le client IA de votre choix (Claude, ou tout autre client MCP). Pour vous répondre, l'IA lit les données de vos projets : noms, parcelles, indicateurs, cartes, plan d'actions. Ces données passent alors chez le fournisseur de votre client IA, qui les traite selon ses propres conditions, éventuellement hors d'Europe. Néméton ne choisit pas ce fournisseur et ne contrôle pas ce qu'il en fait. N'ouvrez pas avec l'IA un projet que vous voulez garder confidentiel. En acceptant, vous dites avoir compris ce choix."
+    },
+    "en": {
+      "termsTitle": "Your data and your AI client",
+      "termsText": "Néméton is driven from the AI client of your choice (Claude, or any other MCP client). To answer you, the AI reads your project data: names, parcels, indicators, maps, action plan. This data then goes to the provider of your AI client, which handles it under its own terms, possibly outside Europe. Néméton does not choose this provider and has no control over what it does with the data. Do not open with the AI a project you want to keep confidential. By accepting, you state that you understand this choice."
+    }
+  }
+}
