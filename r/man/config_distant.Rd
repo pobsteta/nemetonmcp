@@ -12,7 +12,8 @@ config_distant(
   roles_ecriture = .liste_env("ROLES_ECRITURE", "gestionnaire,admin"),
   isolation = .env_mcp("ISOLATION", "collectif"),
   secret = .env_mcp("SECRET"),
-  duree_lien = 3600
+  duree_lien = 3600,
+  url_app = .env_mcp("APP_URL")
 )
 }
 \arguments{
@@ -43,6 +44,12 @@ their own project folder under the root (\code{NEMETON_MCP_ISOLATION}).}
 it, a random key is drawn at start-up and links die with the process.}
 
 \item{duree_lien}{Lifetime of a download link in seconds (default 3600).}
+
+\item{url_app}{Public base URL of nemetonshiny, when the app is served
+for the connector's users (\code{NEMETON_MCP_APP_URL}, e.g.
+\verb{https://app.example.org}). Empty by default: the app is not served,
+and \code{url_app} answers the error \code{app_indisponible} instead of a
+\verb{127.0.0.1} link that leads nowhere for a remote user.}
 }
 \value{
 A list.

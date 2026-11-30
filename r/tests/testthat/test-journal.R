@@ -59,7 +59,32 @@ test_that("un journal coupe ou impossible n'empeche pas l'outil", {
   withr::local_options(nemetonmcp.journal = "non")
   expect_equal(.journaliser(o)(), "x")
   withr::local_options(nemetonmcp.journal = "/proc/interdit/outils.jsonl")
-  expect_equal(.journaliser(o)(), "x")
+  suppressWarnings(expect_equal(.journaliser(o)(), "x"))
+})
+
+test_that("un journal impossible a ecrire est signale, une seule fois par chemin", {
+  o <- ellmer::tool(function() "x", name = "sans_arg", description = "D.", arguments = list())
+  # Le parent du journal est un fichier : ni dir.create ni cat ne passent,
+  # meme en root (ou les droits ne bloquent pas).
+  bloque <- withr::local_tempfile()
+  writeLines("", bloque)
+  chemin <- file.path(bloque, "outils.jsonl")
+  withr::local_options(nemetonmcp.journal = chemin)
+  expect_warning(res <- .journaliser(o)(), class = "nemetonmcp_journal_impossible")
+  expect_equal(res, "x")
+  expect_no_warning(.journaliser(o)())
+  expect_false(file.exists(chemin))
+})
+
+test_that("le demarrage du serveur verifie le journal", {
+  expect_equal(.journal_au_demarrage(NULL), "coup\u00e9")
+  ok <- file.path(withr::local_tempdir(), "sous", "outils.jsonl")
+  expect_no_warning(expect_equal(.journal_au_demarrage(ok), ok))
+  expect_true(dir.exists(dirname(ok)))
+  bloque <- withr::local_tempfile()
+  writeLines("", bloque)
+  expect_warning(.journal_au_demarrage(file.path(bloque, "j.jsonl")),
+                 class = "nemetonmcp_journal_impossible")
 })
 
 test_that("le journal tourne au-dela de sa taille maximale", {

@@ -116,8 +116,15 @@ chercher_connaissances <- function(question, familles = NULL, profil = NULL, n =
                              family_codes = if (length(familles)) familles,
                              profile_codes = profil,
                              min_similarity = .SEUIL_SIMILARITE, lang = NULL,
-                             embed_provider = .env_mcp("RAG_EMBED", "mistral")),
+                             embed_provider = .fournisseur_embedding()),
     error = function(e) .indisponible(conditionMessage(e)))
+}
+
+# Fournisseur des embeddings : NEMETON_MCP_RAG_EMBED, ou mistral si la
+# variable manque ou est vide (l'exemple d'environnement la laisse vide).
+.fournisseur_embedding <- function() {
+  x <- trimws(.env_mcp("RAG_EMBED", ""))
+  if (nzchar(x)) x else "mistral"
 }
 
 # Point d'acces unique a la recherche du coeur (remplace dans les tests).

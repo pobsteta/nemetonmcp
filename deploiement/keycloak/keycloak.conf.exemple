@@ -1,0 +1,29 @@
+# Configuration de Keycloak de production (mode `start`, jamais `start-dev`).
+# Copier en /opt/keycloak/conf/keycloak.conf (droits 640, root:keycloak),
+# remplacer <domaine>, et poser le mot de passe de la base sur le VPS
+# seulement. Voir deploiement/README.md, etape 4.
+
+# Base PostgreSQL locale (meme VPS).
+db=postgres
+db-url=jdbc:postgresql://127.0.0.1:5432/keycloak
+db-username=keycloak
+# Secret : a remplir sur le VPS, jamais commite.
+db-password=
+
+# Adresse publique, derriere Caddy (bloc auth.<domaine> du Caddyfile).
+hostname=https://auth.<domaine>
+# Console d'administration : seulement par un tunnel SSH vers ce port
+# (Caddy la ferme depuis Internet).
+hostname-admin=http://127.0.0.1:8080
+
+# Keycloak n'ecoute qu'en local, en HTTP ; Caddy porte le HTTPS.
+http-enabled=true
+http-host=127.0.0.1
+http-port=8080
+proxy-headers=xforwarded
+
+# Sondes /health/ready et /health/live, sur le port de gestion 9000.
+# Keycloak 26 n'a pas d'option d'adresse propre a ce port (seulement
+# http-management-port et http-management-relative-path) : il ecoute sur
+# l'adresse de http-host, donc 127.0.0.1 ici. Le README le verifie (ss -ltnp).
+health-enabled=true

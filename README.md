@@ -129,7 +129,12 @@ Le serveur est une *ressource protégée* au sens de la spécification MCP :
 
 ### Mise en place
 
-1. **Keycloak** : dans le realm nemeton (celui de nemetonshiny), *Clients →
+Pas-à-pas complet sur le VPS (système, DNS, PostgreSQL et Keycloak, Caddy,
+installation à versions figées, surveillance, sauvegarde) :
+[`deploiement/README.md`](deploiement/README.md). En résumé :
+
+1. **Keycloak** : dans le realm nemeton neuf
+   ([`deploiement/keycloak/realm-nemeton.json`](deploiement/keycloak/realm-nemeton.json)), *Clients →
    Import client* avec
    [`deploiement/keycloak/client-nemeton-claude.json`](deploiement/keycloak/client-nemeton-claude.json)
    (client confidentiel, PKCE, retour `https://claude.ai/api/mcp/auth_callback`,
@@ -144,12 +149,12 @@ Le serveur est une *ressource protégée* au sens de la spécification MCP :
    automatique). Le serveur R n'écoute qu'en local.
 3. **Vérifier** :
    ```bash
-   curl https://nemeton.example.org/sante
-   curl https://nemeton.example.org/.well-known/oauth-protected-resource
-   curl -i -X POST https://nemeton.example.org/mcp   # 401 + WWW-Authenticate
+   curl https://mcp.<domaine>/sante
+   curl https://mcp.<domaine>/.well-known/oauth-protected-resource
+   curl -i -X POST https://mcp.<domaine>/mcp   # 401 + WWW-Authenticate
    ```
 4. **claude.ai** : *Réglages → Connecteurs → Ajouter un connecteur
-   personnalisé*, nom `nemeton`, URL `https://nemeton.example.org/mcp` ; dans
+   personnalisé*, nom `nemeton`, URL `https://mcp.<domaine>/mcp` ; dans
    les réglages avancés, l'identifiant `nemeton-claude` et le secret du
    client. Chaque utilisateur se connecte ensuite avec son compte Keycloak.
 
@@ -270,6 +275,13 @@ telle quelle. Les PR sont fusionnées en « squash » : leur titre devient la li
 - Le connecteur distant est un seul processus R : il traite les requêtes une
   à une. Un appel long (cadastre d'une grande commune) fait attendre les
   autres ; les calculs, eux, tournent dans des processus détachés.
+- Sous systemd, les calculs détachés restent dans le groupe de contrôle du
+  service : un `systemctl restart nemetonmcp` les tue (voir le commentaire
+  `KillMode` de `deploiement/nemetonmcp.service`).
+- Le connecteur distant ne sert pas nemetonshiny : sans
+  `NEMETON_MCP_APP_URL`, l'outil `url_app` rend l'erreur `app_indisponible`
+  plutôt qu'un lien vers `127.0.0.1`. Avec elle, le lien pointe vers l'URL
+  publique de l'application.
 - Avec le connecteur distant, Claude télécharge les fichiers des vues par les
   liens `urls` avant de les publier : cela suppose un environnement avec
   fichiers (Claude Code). Dans une conversation claude.ai sans fichiers, les

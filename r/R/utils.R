@@ -70,6 +70,7 @@
     question_vide = "Reformuler la question.",
     regeneration_absente = "Proposer de lancer l'analyse de r\u00e9g\u00e9n\u00e9ration dans nemetonshiny (url_app, onglet R\u00e9g\u00e9n\u00e9ration).",
     marculus_vide = "Aucune action de martelage dans le plan : rien \u00e0 exporter.",
+    app_indisponible = "Dire \u00e0 l'utilisateur que l'application nemetonshiny n'est pas servie par ce serveur : ouvrir le projet dans son nemetonshiny local, ou continuer ici avec les vues.",
     droits = "Op\u00e9ration r\u00e9serv\u00e9e \u00e0 un r\u00f4le d'\u00e9criture : s'adresser \u00e0 l'administrateur du realm.",
     erreur = "Signaler l'erreur \u00e0 l'administrateur du serveur nemeton.",
     erreur_inconnue = "Signaler l'erreur \u00e0 l'administrateur du serveur nemeton."),
@@ -99,6 +100,7 @@
     question_vide = "Rephrase the question.",
     regeneration_absente = "Offer to run the regeneration analysis in nemetonshiny (url_app, Regeneration tab).",
     marculus_vide = "No marking action in the plan: nothing to export.",
+    app_indisponible = "Tell the user the nemetonshiny app is not served by this server: open the project in their local nemetonshiny, or carry on here with the views.",
     droits = "Operation reserved to a write role: contact the realm administrator.",
     erreur = "Report the error to the nemeton server administrator.",
     erreur_inconnue = "Report the error to the nemeton server administrator.")

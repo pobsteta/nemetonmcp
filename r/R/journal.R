@@ -37,6 +37,23 @@
   list(ok = FALSE, code = if (is.list(x)) x$code %||% "erreur" else "erreur")
 }
 
+# Chemins dont l'echec a deja ete signale : un avertissement par chemin et
+# par session, pas un par appel d'outil.
+.journal_avertis <- new.env(parent = emptyenv())
+
+# Un journal qui ne peut pas s'ecrire ne fait pas echouer l'outil, mais ne se
+# perd plus sans rien dire (service systemd en ProtectHome=read-only, par
+# exemple) : un avertissement sur stderr (journald), une fois par chemin.
+.avertir_journal <- function(chemin, e) {
+  if (isTRUE(.journal_avertis[[chemin]])) return(invisible(FALSE))
+  assign(chemin, TRUE, envir = .journal_avertis)
+  cli::cli_warn(c("Journal des dur\u00e9es impossible \u00e0 \u00e9crire : {.file {chemin}}.",
+                  i = "Poser {.envvar NEMETON_MCP_JOURNAL} sur un fichier inscriptible, ou {.val non} pour le couper.",
+                  x = "{conditionMessage(e)}"),
+                class = "nemetonmcp_journal_impossible")
+  invisible(TRUE)
+}
+
 .ecrire_journal <- function(ligne, chemin = .chemin_journal()) {
   if (is.null(chemin)) return(invisible(FALSE))
   tryCatch(suppressWarnings({
@@ -46,7 +63,10 @@
     }
     cat(.json(Filter(Negate(is.null), ligne)), "\n", file = chemin, append = TRUE, sep = "")
     invisible(TRUE)
-  }), error = function(e) invisible(FALSE))
+  }), error = function(e) {
+    .avertir_journal(chemin, e)
+    invisible(FALSE)
+  })
 }
 
 # Evalue l'appel d'outil `expr` (promesse) en le chronometrant, puis ecrit la
