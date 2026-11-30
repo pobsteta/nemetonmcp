@@ -10,7 +10,8 @@ Pascal a décidé le 2026-11-30 (mission 125, question 8) où le dire : **sur la
 connexion** et **dans la description du connecteur**. Ce fichier est le texte de
 référence. Il est repris, mot pour mot :
 
-- dans `keycloak/realm-nemeton.json` (`displayNameHtml` et `localizationTexts`) ;
+- dans `keycloak/realm-nemeton.json` (`displayNameHtml` et `localizationTexts` : `loginTitleHtml`,
+  `termsTitle`, `termsText`) ;
 - dans `r/R/distant.R` (`.AVERTISSEMENT_CONNECTEUR`), que le test
   `test-distant.R` compare au bloc ci-dessous.
 
@@ -18,12 +19,22 @@ Qui change un texte ici change aussi la copie.
 
 ## 1. Page de connexion Keycloak
 
-### Bandeau, au-dessus du formulaire (`displayNameHtml` du realm)
+### Bandeau, au-dessus du formulaire
 
-Visible à chaque connexion :
+Visible à chaque connexion. Il passe par la clé `loginTitleHtml` des textes du realm,
+traduite (Realm settings, Localization, Realm overrides) ; le `displayNameHtml` du realm
+porte la version française, au cas où la clé ne serait pas lue par le thème.
+
+**Français (`fr`)**, aussi `displayNameHtml` :
 
 ```html
 <strong>Néméton</strong><br><small>Les données de projet lues par l'IA passent chez le fournisseur de votre client IA.</small>
+```
+
+**Anglais (`en`)** :
+
+```html
+<strong>Néméton</strong><br><small>Project data read by the AI goes to the provider of your AI client.</small>
 ```
 
 ### Conditions, à accepter à la première connexion

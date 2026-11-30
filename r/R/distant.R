@@ -341,7 +341,11 @@ config_distant <- function(url = .env_mcp("URL"),
   rep <- transmettre(.rejouer(req, corps))
 
   if (identical(rep$status, 200L) && is.character(rep$body) && nzchar(rep$body)) {
-    if (identical(methode, "initialize")) rep$body <- .ajouter_avertissement(rep$body)
+    if (identical(methode, "initialize")) {
+      avec <- .ajouter_avertissement(rep$body)
+      if (identical(avec, rep$body)) .signaler_sans_avertissement()
+      rep$body <- avec
+    }
     if (identical(methode, "tools/list")) rep$body <- .filtrer_liste(rep$body, permis, app_servie)
     if (identical(methode, "tools/call")) rep$body <- .urls_resultat(rep$body, config)
     if (identical(methode, "tools/call") && identical(outil, "url_app")) {
@@ -366,15 +370,46 @@ config_distant <- function(url = .env_mcp("URL"),
   "dans une conversation.")
 
 # Ajoute l'avertissement aux instructions de la reponse `initialize` (apres
-# celles de mcptools, s'il y en a). Pure, testee.
+# celles de mcptools, s'il y en a). La reponse est du JSON, ou un flux SSE
+# (`event: message` / `data: {...}`) : on traite alors chaque ligne `data:`.
+# Rend `corps` inchange si rien n'a pu etre ajoute. Pure, testee.
 .ajouter_avertissement <- function(corps) {
-  x <- tryCatch(jsonlite::fromJSON(corps, simplifyVector = FALSE), error = function(e) NULL)
-  if (!is.list(x) || !is.list(x$result)) return(corps)
-  avant <- x$result$instructions
-  x$result$instructions <- if (is.character(avant) && nzchar(avant)) {
-    paste(avant, .AVERTISSEMENT_CONNECTEUR, sep = "\n\n")
-  } else .AVERTISSEMENT_CONNECTEUR
-  .json(x)
+  if (!is.character(corps) || length(corps) != 1L || !nzchar(corps)) return(corps)
+  un_json <- function(texte) {
+    x <- tryCatch(jsonlite::fromJSON(texte, simplifyVector = FALSE), error = function(e) NULL)
+    if (!is.list(x) || !is.list(x$result)) return(NULL)
+    avant <- x$result$instructions
+    x$result$instructions <- if (is.character(avant) && nzchar(avant)) {
+      paste(avant, .AVERTISSEMENT_CONNECTEUR, sep = "\n\n")
+    } else .AVERTISSEMENT_CONNECTEUR
+    .json(x)
+  }
+  direct <- un_json(corps)
+  if (!is.null(direct)) return(direct)
+  lignes <- strsplit(corps, "\n", fixed = TRUE)[[1]]
+  donnees <- grep("^data:", lignes)
+  change <- FALSE
+  for (i in donnees) {
+    nouveau <- un_json(sub("^data:\\s?", "", lignes[i]))
+    if (!is.null(nouveau)) {
+      lignes[i] <- paste0("data: ", nouveau)
+      change <- TRUE
+    }
+  }
+  if (!change) return(corps)
+  fin <- if (endsWith(corps, "\n")) "\n" else ""
+  paste0(paste(lignes, collapse = "\n"), fin)
+}
+
+# Une reponse `initialize` sans avertissement (forme inattendue de mcptools) :
+# signale dans le journal du service, une fois par processus.
+.sans_avertissement <- new.env(parent = emptyenv())
+.signaler_sans_avertissement <- function() {
+  if (isTRUE(.sans_avertissement$deja)) return(invisible(FALSE))
+  .sans_avertissement$deja <- TRUE
+  cli::cli_warn("R\u00e9ponse initialize sans l'avertissement de l'ADR 0002 : forme de r\u00e9ponse non reconnue.",
+                class = "nemetonmcp_avertissement_absent")
+  invisible(TRUE)
 }
 
 # Resultat d'outil JSON-RPC rendu par le connecteur lui-meme (sans passer
@@ -481,10 +516,17 @@ config_distant <- function(url = .env_mcp("URL"),
       }
       .reponse(404L, list(error = "Introuvable."))
     }, error = function(e) {
-      cli::cli_warn("Requ\u00eate {methode} {chemin} en \u00e9chec : {conditionMessage(e)}")
+      # Le chemin d'un lien porte son jeton signe : jamais dans le journal.
+      trace <- .masquer_jeton(chemin)
+      cli::cli_warn("Requ\u00eate {methode} {trace} en \u00e9chec : {conditionMessage(e)}")
       .reponse(500L, list(error = "Erreur interne."))
     })
   })
+}
+
+# Chemin d'une requete, sans le jeton d'un lien de telechargement. Pure, testee.
+.masquer_jeton <- function(chemin) {
+  sub("^(/telechargement/)[^/]+", "\\1<jeton>", chemin)
 }
 
 # Internes de mcptools : un seul point d'acces, comme .ns() pour nemetonshiny.
@@ -509,6 +551,11 @@ config_distant <- function(url = .env_mcp("URL"),
 serveur_mcp_distant <- function(host = "127.0.0.1",
                                 port = as.integer(.env_mcp("PORT", "8765")),
                                 config = config_distant()) {
+  # Avertissements affiches tout de suite (journal impossible a ecrire,
+  # requete en echec...) : avec warn = 0, R les differe jusqu'au retour au
+  # niveau superieur, qui n'arrive jamais (httpuv::service(Inf)).
+  ancien <- options(warn = 1)
+  on.exit(options(ancien), add = TRUE)
   .environnement_serveur()
   the <- .mcptools("the")
   the$sessions_enabled <- FALSE
@@ -519,12 +566,13 @@ serveur_mcp_distant <- function(host = "127.0.0.1",
   serveur <- httpuv::startServer(host, port, app)
   on.exit(httpuv::stopServer(serveur), add = TRUE)
   aud <- paste(config$audience, collapse = ", ")
+  journal <- .journal_au_demarrage()
   cli::cli_inform(c("Connecteur nemeton distant : {config$ressource}",
                     i = "\u00c9coute sur http://{host}:{port} ; jetons \u00e9mis par {config$issuer} (aud {aud}).",
                     i = "Isolation : {config$isolation}.",
                     i = if (nzchar(config$url_app)) "Application nemetonshiny : {config$url_app}."
                         else "Application nemetonshiny non servie : url_app rend app_indisponible.",
-                    i = "Journal des dur\u00e9es : {.journal_au_demarrage()}."))
+                    i = "Journal des dur\u00e9es : {journal}."))
   httpuv::service(Inf)
 }
 

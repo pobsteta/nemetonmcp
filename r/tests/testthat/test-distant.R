@@ -323,6 +323,58 @@ test_that("la reponse initialize porte l'avertissement de l'ADR 0002", {
   expect_equal(.ajouter_avertissement("pas du json"), "pas du json")
 })
 
+test_that("l'avertissement s'ajoute aussi a une reponse initialize en flux SSE", {
+  json <- .json(list(jsonrpc = "2.0", id = 1, result = list(protocolVersion = "2025-06-18")))
+  sse <- paste0("event: message\ndata: ", json, "\n\n")
+  avec <- .ajouter_avertissement(sse)
+  expect_match(avec, "^event: message\ndata: ")
+  expect_true(endsWith(avec, "\n\n"))
+  donnee <- sub("^data: ", "", strsplit(avec, "\n", fixed = TRUE)[[1]][2])
+  expect_equal(jsonlite::fromJSON(donnee)$result$instructions, .AVERTISSEMENT_CONNECTEUR)
+  # Forme non reconnue : inchangee, et signalee une fois dans le journal.
+  expect_equal(.ajouter_avertissement("event: ping\n\n"), "event: ping\n\n")
+  rm(list = ls(.sans_avertissement), envir = .sans_avertissement)
+  cfg <- config_test()
+  transmettre <- function(req) list(status = 200L, headers = list(), body = "event: ping\n\n")
+  app <- .app_distant(cfg, verifier = .verificateur_jwt(cfg, cles = jwks), transmettre = transmettre)
+  init <- requete("/mcp", "POST", list(jsonrpc = "2.0", id = 1, method = "initialize"), jeton(roles = "lecteur"))
+  expect_warning(app$call(init), class = "nemetonmcp_avertissement_absent")
+  expect_no_warning(app$call(init))
+})
+
+test_that("une requete en echec ne journalise pas le jeton d'un lien", {
+  expect_equal(.masquer_jeton("/telechargement/abc.def/atlas.geojson"), "/telechargement/<jeton>/atlas.geojson")
+  expect_equal(.masquer_jeton("/mcp"), "/mcp")
+  cfg <- config_test()
+  local_mocked_bindings(.servir_fichier = function(jeton, config) stop("boum"))
+  app <- .app_distant(cfg, verifier = .verificateur_jwt(cfg, cles = jwks), transmettre = faux_mcp(cfg))
+  w <- NULL
+  r <- withCallingHandlers(app$call(requete("/telechargement/SECRET123.sig/x.pdf")),
+                           warning = function(e) { w <<- conditionMessage(e); invokeRestart("muffleWarning") })
+  expect_equal(r$status, 500L)
+  expect_match(w, "<jeton>", fixed = TRUE)
+  expect_false(grepl("SECRET123", w, fixed = TRUE))
+})
+
+test_that("le serveur distant affiche ses avertissements tout de suite (warn = 1)", {
+  vu <- new.env()
+  local_mocked_bindings(
+    .mcptools = function(nom) switch(nom, the = new.env(), set_server_tools = function(...) NULL,
+                                     handle_http_request = function(req) NULL),
+    outils_mcp = function() list(),
+    .ns = function(nom) function() withr::local_tempdir(.local_envir = globalenv()))
+  local_mocked_bindings(
+    startServer = function(host, port, app) "serveur",
+    stopServer = function(s) invisible(),
+    service = function(timeoutMs) vu$warn <- getOption("warn"),
+    .package = "httpuv")
+  withr::local_options(warn = 0, nemetonmcp.journal = "non")
+  withr::local_envvar(NEMETON_MCP_VUES_DIR = withr::local_tempdir())
+  suppressMessages(serveur_mcp_distant(config = config_test()))
+  expect_equal(vu$warn, 1)
+  expect_equal(getOption("warn"), 0)
+})
+
 test_that("l'avertissement du connecteur est celui de deploiement/avertissement.md", {
   md <- testthat::test_path("..", "..", "..", "deploiement", "avertissement.md")
   skip_if_not(file.exists(md), "deploiement/ absent (paquet construit)")
@@ -332,9 +384,12 @@ test_that("l'avertissement du connecteur est celui de deploiement/avertissement.
   # Meme texte dans le realm Keycloak (bandeau et conditions).
   realm <- jsonlite::fromJSON(testthat::test_path("..", "..", "..", "deploiement", "keycloak",
                                                   "realm-nemeton.json"), simplifyVector = FALSE)
-  expect_true(grepl(realm$displayNameHtml, paste(l, collapse = "\n"), fixed = TRUE))
+  bandeaux <- grep("^<strong>", l, value = TRUE)
+  expect_equal(realm$displayNameHtml, bandeaux[1])
+  expect_equal(realm$localizationTexts$fr$loginTitleHtml, bandeaux[1])
+  expect_equal(realm$localizationTexts$en$loginTitleHtml, bandeaux[2])
   texte_md <- function(debut) {
-    i <- grep(debut, l, fixed = TRUE)[1]
+    i <- utils::tail(grep(debut, l, fixed = TRUE), 1)  # section des conditions, apres les bandeaux
     j <- i + which(startsWith(l[(i + 1):length(l)], "> "))[1]
     k <- j
     while (k + 1 <= length(l) && startsWith(l[k + 1], "> ")) k <- k + 1

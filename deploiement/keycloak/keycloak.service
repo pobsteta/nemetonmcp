@@ -18,7 +18,11 @@ ExecStart=/opt/keycloak/bin/kc.sh start --optimized
 Restart=on-failure
 RestartSec=10
 NoNewPrivileges=true
-ProtectSystem=full
+# Tout le systeme en lecture seule, sauf ce que Keycloak ecrit : data/
+# (caches, journaux) et lib/quarkus/ (configuration construite par kc.sh
+# build). Le reste de /opt/keycloak appartient a root.
+ProtectSystem=strict
+ReadWritePaths=/opt/keycloak/data /opt/keycloak/lib/quarkus
 ProtectHome=true
 PrivateTmp=true
 

@@ -133,7 +133,8 @@ Pas-à-pas complet sur le VPS (système, DNS, PostgreSQL et Keycloak, Caddy,
 installation à versions figées, surveillance, sauvegarde) :
 [`deploiement/README.md`](deploiement/README.md). En résumé :
 
-1. **Keycloak** : dans le realm nemeton (celui de nemetonshiny), *Clients →
+1. **Keycloak** : dans le realm nemeton neuf
+   ([`deploiement/keycloak/realm-nemeton.json`](deploiement/keycloak/realm-nemeton.json)), *Clients →
    Import client* avec
    [`deploiement/keycloak/client-nemeton-claude.json`](deploiement/keycloak/client-nemeton-claude.json)
    (client confidentiel, PKCE, retour `https://claude.ai/api/mcp/auth_callback`,

@@ -7,11 +7,26 @@
 #   caddy validate --config /etc/caddy/Caddyfile && systemctl reload caddy
 #
 # Pas de directive `log` : les journaux d'acces ecriraient les liens de
-# telechargement signes (valables une heure, sans compte).
+# telechargement signes (valables une heure, sans compte). Reste une fuite
+# possible : quand le serveur R ne repond pas (arret, redemarrage), Caddy
+# consigne l'erreur de reverse_proxy avec l'URI de la requete dans son journal
+# (journalctl -u caddy), jeton de lien compris. Ce jeton expire au plus une
+# heure apres sa creation ; le journal n'est lisible que par root et le groupe
+# adm : n'y ajouter personne, et ne pas copier ce journal hors du VPS.
 
 # Connecteur MCP (nemetonmcp::serveur_mcp_distant, deploiement/nemetonmcp.service).
 mcp.<domaine> {
 	encode gzip
+	# En-tetes de securite. Aucun ne gene la connexion OAuth : elle se passe
+	# sur auth.<domaine> et claude.ai, ce domaine ne sert que du JSON et des
+	# fichiers (pas de CSP ni de X-Frame-Options a regler).
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		# Un lien de telechargement ne part jamais en Referer.
+		Referrer-Policy "no-referrer"
+		-Server
+	}
 	# Le serveur R n'ecoute qu'en local, en HTTP.
 	reverse_proxy 127.0.0.1:8765
 }

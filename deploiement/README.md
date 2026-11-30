@@ -16,6 +16,7 @@ Ce que ce dossier contient :
 | `keycloak/realm-nemeton.json` | realm `nemeton` neuf : rôles, inscription fermée, avertissement |
 | `keycloak/client-nemeton-claude.json` | client OAuth de claude.ai |
 | `avertissement.md` | textes de l'avertissement de l'ADR 0002 (page de connexion, connecteur) |
+| `verifier-projets.R` | appelle `lister_projets` sur le VPS, avec la configuration du service |
 | `sauvegarde/sauvegarde.env.exemple` | gabarit de la sauvegarde externe, sans secret |
 
 Les décisions appliquées (Pascal, 2026-11-30) : petit VPS sous Ubuntu LTS ; domaine
@@ -98,7 +99,10 @@ Dans un **second terminal**, vérifie que `pc$ ssh pascal@<ip>` puis `sudo -v` m
 Alors seulement, ferme l'accès par mot de passe et l'accès root :
 
 ```bash
-sudo tee /etc/ssh/sshd_config.d/90-nemeton.conf >/dev/null <<'EOF'
+# sshd garde la PREMIÈRE valeur lue, et les fichiers se lisent par ordre de nom :
+# « 00- » passe avant le 50-cloud-init.conf d'Hostinger, qui peut contenir
+# « PasswordAuthentication yes ».
+sudo tee /etc/ssh/sshd_config.d/00-nemeton.conf >/dev/null <<'EOF'
 PasswordAuthentication no
 KbdInteractiveAuthentication no
 PermitRootLogin no
@@ -110,6 +114,8 @@ sudo sshd -t && sudo systemctl reload ssh
 
 ```bash
 sudo ufw status            # seulement 22 (OpenSSH), 80 et 443
+sudo sshd -T | grep -Ei '^(passwordauthentication|kbdinteractiveauthentication|permitrootlogin) '
+# passwordauthentication no / kbdinteractiveauthentication no / permitrootlogin no
 pc$ ssh -o PubkeyAuthentication=no pascal@<ip>   # « Permission denied (publickey) »
 pc$ ssh root@<ip>                                # refusé
 ```
@@ -144,9 +150,11 @@ curl -fLO https://github.com/keycloak/keycloak/releases/download/$KC/keycloak-$K
 curl -fLO https://github.com/keycloak/keycloak/releases/download/$KC/keycloak-$KC.tar.gz.sha1
 echo "$(cat keycloak-$KC.tar.gz.sha1)  keycloak-$KC.tar.gz" | sha1sum -c   # « OK »
 sudo useradd --system --home-dir /opt/keycloak --shell /usr/sbin/nologin keycloak
-sudo tar -xzf keycloak-$KC.tar.gz -C /opt
+sudo tar -xzf keycloak-$KC.tar.gz -C /opt --no-same-owner      # fichiers à root
 sudo ln -sfn /opt/keycloak-$KC /opt/keycloak
-sudo chown -R keycloak:keycloak /opt/keycloak-$KC
+# Keycloak n'écrit que dans data/ et lib/quarkus/ (keycloak.service, ReadWritePaths) :
+sudo install -d -o keycloak -g keycloak -m 750 /opt/keycloak-$KC/data
+sudo chown -R keycloak:keycloak /opt/keycloak-$KC/lib/quarkus
 ```
 
 Configuration, depuis une copie du dépôt nemetonmcp sur le VPS, à la version de
@@ -157,7 +165,7 @@ release qui suit la fusion de la mission 125 (après 2026.11.14) :
 ```bash
 cd ~/nemetonmcp/deploiement
 sed 's/<domaine>/'"<domaine>"'/g' keycloak/keycloak.conf.exemple \
-  | sudo install -m 600 -o keycloak -g keycloak /dev/stdin /opt/keycloak/conf/keycloak.conf
+  | sudo install -m 640 -o root -g keycloak /dev/stdin /opt/keycloak/conf/keycloak.conf
 sudoedit /opt/keycloak/conf/keycloak.conf          # db-password= : le mot de passe de 4.1
 sudo -u keycloak /opt/keycloak/bin/kc.sh build      # fige la configuration de construction
 sudo install -m 644 keycloak/keycloak.service /etc/systemd/system/keycloak.service
@@ -177,7 +185,12 @@ sudo systemctl daemon-reload && sudo systemctl enable --now keycloak
 ```bash
 systemctl is-active keycloak                                  # active
 curl -s http://127.0.0.1:9000/health/ready                    # "status": "UP"
+sudo ss -ltnp | grep java      # 127.0.0.1:8080 et 127.0.0.1:9000, jamais 0.0.0.0 ni [::]
 ```
+
+Keycloak 26 n'a pas d'option pour l'adresse du port de gestion (9000) : il prend celle
+de `http-host`, ici `127.0.0.1`. La ligne `ss` le vérifie ; si 9000 écoutait sur toutes
+les adresses, le pare-feu (étape 3) le bloquerait quand même.
 
 ### 4.3 Administrateur permanent, avec double authentification
 
@@ -217,7 +230,7 @@ Toujours dans la console, par le tunnel :
    *Set as default action* sur *On*. À sa première connexion, chacun lit et accepte
    l'avertissement de l'ADR 0002.
 4. *Realm settings → Localization → Realm overrides* : vérifier, en `fr` et en `en`, les
-   clés `termsTitle` et `termsText` (textes d'`avertissement.md`). S'il en manque, les
+   clés `loginTitleHtml` (bandeau), `termsTitle` et `termsText` (textes d'`avertissement.md`). S'il en manque, les
    ajouter à la main depuis `avertissement.md`.
 5. *Clients → Import client* : `deploiement/keycloak/client-nemeton-claude.json` →
    *Save*. Puis *Credentials → Regenerate* : copie le **secret du client** dans ton
@@ -260,6 +273,12 @@ pc$ curl -sv https://auth.<domaine>/ 2>&1 | grep -i 'issuer:'                   
 
 `mcp.<domaine>` répond 502 tant que le connecteur ne tourne pas (étape 6) : c'est normal.
 
+À savoir : le `Caddyfile` n'écrit pas de journal d'accès (il contiendrait les liens de
+téléchargement signés). Mais quand le connecteur ne répond pas, Caddy consigne l'erreur
+de `reverse_proxy` avec l'URI demandée dans `journalctl -u caddy`, jeton de lien compris.
+Ce jeton meurt au plus une heure après sa création ; ce journal n'est lisible que par
+root et le groupe `adm` : n'y ajouter personne, et ne pas le copier hors du VPS.
+
 ## 6. Lancer `installer.sh`
 
 **Relis le script avant de le lancer** (`less ~/nemetonmcp/deploiement/installer.sh`) : il
@@ -272,8 +291,18 @@ ni à Keycloak, ne pose aucun secret et ne démarre pas le service.
 
    ```bash
    sudo install -m 644 ~/nemetonmcp/deploiement/versions.env /etc/nemetonmcp-versions.env
-   sudoedit /etc/nemetonmcp-versions.env   # LASR_REF : figer un tag, ex. r-lidar/lasR@v<version>
+   sudoedit /etc/nemetonmcp-versions.env
    ```
+
+   À changer avant la première installation :
+   - `NEMETONMCP_VERSION` : la porter à la **release qui contient les corrections de la
+     mission 125** (la première après 2026.11.14, publiée par le workflow à la fusion).
+     2026.11.14 n'a ni le journal signalé, ni `url_app` neutralisé, ni l'avertissement ;
+   - `LASR_REF` : remplacer `<tag>` par un tag ou un commit de lasR
+     (`git ls-remote --tags https://github.com/r-lidar/lasR`).
+
+   `installer.sh` refuse une référence lasR sans `@tag` ou `@sha`, un Rust qui ne serait
+   pas une version précise, une clé en double et un commentaire en fin de ligne.
 
 2. L'installation (longue la première fois : compilation de Rust, GDAL, foretaccess) :
 
@@ -283,17 +312,25 @@ ni à Keycloak, ne pose aucun secret et ne démarre pas le service.
 
    Elle finit par un tableau `paquet / attendu / installe` identique colonne à colonne et
    « nemetonmcp se charge : versions conformes ». Relancer le script ne refait que ce
-   qui manque.
+   qui manque. Il vérifie l'empreinte de la clé du dépôt CRAN et celle de `rustup-init`,
+   et **retient R** à sa version (`apt-mark hold`) : ni `apt upgrade` ni les mises à jour
+   automatiques n'y touchent. `apt-mark showhold` les liste ; monter R est une décision,
+   décrite en tête de la section R d'`installer.sh`.
 
 3. La configuration : `installer.sh` a copié l'exemple en `/etc/nemetonmcp.env` (600,
    root). Remplace `<domaine>` et pose la clé des liens, tirée sur le VPS :
 
    ```bash
    sudo sed -i 's/<domaine>/'"<domaine>"'/g' /etc/nemetonmcp.env
-   openssl rand -hex 32          # à coller dans NEMETON_MCP_SECRET=
-   sudoedit /etc/nemetonmcp.env
-   sudo systemctl start nemetonmcp
+   # Clé des liens écrite directement dans le fichier, sans s'afficher :
+   sudo bash -c 's=$(openssl rand -hex 32); sed -i "s/^NEMETON_MCP_SECRET=.*/NEMETON_MCP_SECRET=$s/" /etc/nemetonmcp.env'
+   sudo grep -c '^NEMETON_MCP_SECRET=[0-9a-f]\{64\}$' /etc/nemetonmcp.env     # 1
+   sudo grep -c '<domaine>' /etc/nemetonmcp.env                              # 0
+   sudo systemctl enable --now nemetonmcp
    ```
+
+   Le service n'est activé qu'ici, une fois le fichier rempli : `installer.sh` ne
+   l'active pas.
 
    `NEMETON_MCP_APP_URL` reste vide (nemetonshiny n'est pas servi : `url_app` répond
    `app_indisponible`). Les variables du corpus (`NEMETON_KNOWLEDGE_DB_URL`…) restent
@@ -307,7 +344,8 @@ sudo journalctl -u nemetonmcp -n 20 --no-pager
 # Connecteur nemeton distant : https://mcp.<domaine>/mcp
 # Application nemetonshiny non servie : url_app rend app_indisponible.
 # Journal des durées : /var/lib/nemetonmcp/journal/outils.jsonl.
-# … et aucun avertissement « Journal des durées impossible à écrire ».
+# … et aucun avertissement « Journal des durées impossible à écrire »
+# (les avertissements du service s'affichent tout de suite dans ce journal).
 pc$ curl -s https://mcp.<domaine>/sante              # {"ok":true}
 ```
 
@@ -337,9 +375,13 @@ sudo chown -R nemeton:nemeton /srv/nemeton/projets/<id>
 ```bash
 sudo systemd-run --quiet --wait --pipe --uid=nemeton --gid=nemeton \
   -p EnvironmentFile=/etc/nemetonmcp.env -E R_LIBS=/opt/nemetonmcp/library \
-  Rscript -e 'o <- nemetonmcp::outils_mcp(); f <- o[[which(vapply(o, function(t) t@name, "") == "lister_projets")]]; cat(as.character(f()), "\n")'
+  Rscript ~/nemetonmcp/deploiement/verifier-projets.R; echo "statut $?"
 # {"ok":true, … le projet <id> …}
+# statut 0   (statut 1 et « ERREUR : … » si l'outil échoue)
 ```
+
+Le `~` est développé par ton shell (`/home/pascal/…`) : l'utilisateur `nemeton` doit
+pouvoir lire ce fichier ; sinon, le copier d'abord dans `/tmp`.
 
 ## 8. Créer ton compte
 
@@ -371,8 +413,19 @@ le fournisseur de votre client IA. » ; après le mot de passe, Keycloak présen
 **Vérification**
 
 - Le connecteur est « connecté ». Dans une conversation : « liste mes projets nemeton » →
-  `lister_projets` rend le projet copié. Claude mentionne l'avertissement (le connecteur
-  le lui transmet dans ses instructions).
+  `lister_projets` rend le projet copié.
+- **L'avertissement du connecteur arrive bien**, par le vrai `initialize` que claude.ai
+  fait à la connexion : demander à Claude « quelles instructions t'a données le connecteur
+  nemeton ? » ; il cite « les données de projet que ce connecteur rend à l'IA passent
+  chez le fournisseur du client IA de l'utilisateur ». Côté VPS, le journal ne doit pas
+  signaler de réponse sans avertissement :
+
+  ```bash
+  sudo journalctl -u nemetonmcp --since today | grep -c "sans l'avertissement de l'ADR 0002"   # 0
+  ```
+
+  S'il y est, la réponse de mcptools a une forme que le connecteur ne sait pas compléter
+  (rien n'est cassé, mais l'avertissement manque) : le signaler à l'orchestrateur.
 - Les outils d'écriture (`lancer_calcul`, `creer_projet`…) **n'apparaissent pas** : ton
   compte est lecteur.
 - Mission 125, point 4 : ouvrir l'Atlas sur ce projet **depuis le web**, puis **depuis
@@ -417,14 +470,26 @@ iOS ; serveur public `ntfy.sh` ou auto-hébergé).
 
    ```bash
    sudo crontab -e
-   0 * * * * [ "$(df --output=pcent / | tail -1 | tr -dc 0-9)" -lt 85 ] || curl -fsS -d "nemeton : disque du VPS à plus de 85 %" https://ntfy.sh/<sujet> >/dev/null
+   0 * * * * [ "$(df --output=pcent / | tail -1 | tr -dc 0-9)" -lt 85 ] || curl -fsS -d "nemeton : disque du VPS à plus de 85 \%" https://ntfy.sh/<sujet> >/dev/null
    ```
+
+   Dans une crontab, `%` est un caractère spécial (il coupe la commande) : il s'écrit `\%`.
 
 Le certificat se renouvelle seul (Caddy) ; si le renouvellement échouait, `/sante`
 cesserait de répondre en HTTPS et la sonde le dirait.
 
-**Vérification** : `sudo systemctl stop nemetonmcp` → l'alerte arrive en moins de 5 minutes
-→ `sudo systemctl start nemetonmcp`.
+**Vérification**
+
+- Sonde du service : `sudo systemctl stop nemetonmcp` → l'alerte arrive en moins de 5
+  minutes → `sudo systemctl start nemetonmcp`.
+- Sonde du disque : la même commande avec un seuil de 0, lancée à la main (hors crontab,
+  donc sans barre devant `%`) ; l'alerte doit arriver tout de suite. Puis le contrôle de
+  l'échappement dans la crontab :
+
+  ```bash
+  [ "$(df --output=pcent / | tail -1 | tr -dc 0-9)" -lt 0 ] || curl -fsS -d "nemeton : essai de la sonde disque" https://ntfy.sh/<sujet> >/dev/null
+  sudo crontab -l | grep -cF '85 \%'      # 1
+  ```
 
 ## 12. Sauvegarde externe
 
@@ -479,12 +544,13 @@ dépend du cœur, le connecteur des deux), chacune vérifiée avant la suivante 
 2. `sudo bash ~/nemetonmcp/deploiement/installer.sh /etc/nemetonmcp-versions.env` : le
    tableau final doit être identique colonne à colonne.
 3. `sudo systemctl restart nemetonmcp`.
-4. **Vérifier** : `pc$ curl -s https://mcp.<domaine>/sante` rend `{"ok":true}`, puis un
-   appel `lister_projets` (étape 7, ou « liste mes projets » dans claude.ai) rend le
-   projet.
+4. **Vérifier** : `pc$ curl -s https://mcp.<domaine>/sante` rend `{"ok":true}`, puis
+   `verifier-projets.R` (étape 7) finit en `statut 0`, ou « liste mes projets » dans
+   claude.ai rend le projet.
 5. En cas d'échec : remettre l'ancienne version dans le fichier, relancer `installer.sh`
    et redémarrer. C'est le retour arrière.
 
 Le système se met à jour seul pour la sécurité (`unattended-upgrades`). Keycloak se met à
 jour à la main : nouvelle archive, lien `/opt/keycloak`, copie de `conf/keycloak.conf`,
-`kc.sh build`, redémarrage, puis vérification de l'étape 4.4.
+droits de `data/` et `lib/quarkus/` (étape 4.2), `kc.sh build`, redémarrage, puis
+vérification de l'étape 4.4.

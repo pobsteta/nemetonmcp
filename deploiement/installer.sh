@@ -37,27 +37,52 @@ CODENAME="${VERSION_CODENAME:?}"
 # Versions figees : fichier CLE=valeur, lu ligne a ligne (jamais execute).
 CLES="NEMETON_VERSION NEMETONSHINY_VERSION NEMETONMCP_VERSION FORETACCESS_VERSION
 ALPHAEARTHNEMETON_VERSION MCPTOOLS_VERSION LASR_REF CRAN_SNAPSHOT RUST_TOOLCHAIN"
+CLES_UNE_LIGNE=" ${CLES//$'\n'/ } "
+VUES=" "
 while IFS= read -r ligne || [ -n "$ligne" ]; do
   case "$ligne" in ''|'#'*) continue ;; esac
   cle="${ligne%%=*}"
   valeur="${ligne#*=}"
-  case " $(echo $CLES) " in *" $cle "*) ;; *) echec "cle inconnue dans $VERSIONS : $cle" ;; esac
+  case "$CLES_UNE_LIGNE" in *" $cle "*) ;; *) echec "cle inconnue dans $VERSIONS : $cle" ;; esac
+  case "$VUES" in *" $cle "*) echec "cle en double dans $VERSIONS : $cle" ;; esac
+  VUES="$VUES$cle "
+  # Une valeur est un seul mot : ni espace, ni commentaire en fin de ligne.
+  case "$valeur" in *[[:space:]]*|*'#'*) echec "$cle : valeur avec espace ou commentaire en fin de ligne." ;; esac
   printf -v "$cle" '%s' "$valeur"
 done < "$VERSIONS"
 for v in $CLES; do
   [ -n "${!v:-}" ] || echec "$v vide dans $VERSIONS."
 done
+# Versions figees (decision de Pascal, 2026-11-30) : lasR par tag ou commit,
+# Rust par numero de version.
+[[ "$LASR_REF" =~ ^r-lidar/lasR@[A-Za-z0-9._-]+$ ]] \
+  || echec "LASR_REF doit figer un tag ou un commit : r-lidar/lasR@<tag ou sha> (trouve : $LASR_REF)."
+[[ "$RUST_TOOLCHAIN" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+  || echec "RUST_TOOLCHAIN doit etre une version precise, ex. 1.91.0 (trouve : $RUST_TOOLCHAIN)."
+[[ "$CRAN_SNAPSHOT" =~ /[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] \
+  || echec "CRAN_SNAPSHOT doit finir par une date AAAA-MM-JJ (trouve : $CRAN_SNAPSHOT)." 
 CRAN_SNAPSHOT="${CRAN_SNAPSHOT//<codename>/$CODENAME}"
 
 dire "1. R et bibliotheques systeme (Ubuntu $CODENAME)"
 export DEBIAN_FRONTEND=noninteractive
 CLE_CRAN=/etc/apt/keyrings/cran-ubuntu.asc
 LISTE_CRAN=/etc/apt/sources.list.d/cran-ubuntu.list
-if [ ! -s "$CLE_CRAN" ]; then
+# Empreinte publiee de la cle du depot CRAN pour Ubuntu (Michael Rutter).
+EMPREINTE_CRAN=E298A3A825C0D65DFD57CBB651716619E084DAB9
+if ! command -v gpg >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
   apt-get update
   apt-get install -y --no-install-recommends ca-certificates curl gnupg
+fi
+if [ ! -s "$CLE_CRAN" ]; then
   install -d -m 755 /etc/apt/keyrings
-  curl -fsSL https://cloud.r-project.org/bin/linux/ubuntu/marutter_pubkey.asc -o "$CLE_CRAN"
+  curl -fsSL https://cloud.r-project.org/bin/linux/ubuntu/marutter_pubkey.asc -o "$CLE_CRAN.tmp"
+  mv "$CLE_CRAN.tmp" "$CLE_CRAN"
+fi
+# Verifiee a chaque passage, pas seulement au telechargement.
+trouvee="$(gpg --show-keys --with-colons "$CLE_CRAN" | awk -F: '/^fpr/ {print $10; exit}')"
+if [ "$trouvee" != "$EMPREINTE_CRAN" ]; then
+  rm -f "$CLE_CRAN"
+  echec "empreinte de la cle CRAN inattendue ($trouvee, attendu $EMPREINTE_CRAN) : cle retiree."
 fi
 LIGNE_CRAN="deb [signed-by=$CLE_CRAN] https://cloud.r-project.org/bin/linux/ubuntu $CODENAME-cran40/"
 if [ "$(cat "$LISTE_CRAN" 2>/dev/null)" != "$LIGNE_CRAN" ]; then
@@ -71,13 +96,35 @@ apt-get install -y --no-install-recommends \
   libgdal-dev libgeos-dev libproj-dev libudunits2-dev libcurl4-openssl-dev libssl-dev \
   libxml2-dev libfontconfig1-dev libfreetype6-dev libharfbuzz-dev libfribidi-dev \
   libpng-dev libtiff-dev libjpeg-dev libsqlite3-dev libuv1-dev libsodium-dev pandoc
+# R est retenu a sa version installee : ni apt upgrade ni unattended-upgrades
+# ne le changent. Pour monter de version, a la main :
+#   apt-mark unhold r-base r-base-core r-base-dev r-recommended
+#   apt-get install r-base r-base-dev, relancer ce script, puis apt-mark hold.
+# Les paquets R compiles pour l'ancienne version sont alors a reinstaller.
+apt-mark hold r-base r-base-core r-base-dev r-recommended >/dev/null
 R --version | head -1
 
 dire "2. Chaine Rust ($RUST_TOOLCHAIN) dans $RUSTUP_HOME"
 export RUSTUP_HOME CARGO_HOME PATH="$CARGO_HOME/bin:$PATH"
 if ! command -v rustup >/dev/null 2>&1; then
-  curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-    | sh -s -- -y --no-modify-path --profile minimal --default-toolchain "$RUST_TOOLCHAIN"
+  # rustup-init telecharge, verifie par son empreinte publiee, puis lance :
+  # jamais de « curl | sh ».
+  case "$(uname -m)" in
+    x86_64) CIBLE=x86_64-unknown-linux-gnu ;;
+    aarch64) CIBLE=aarch64-unknown-linux-gnu ;;
+    *) echec "architecture non prevue : $(uname -m)" ;;
+  esac
+  TMP_RUST="$(mktemp -d)"
+  URL_RUST="https://static.rust-lang.org/rustup/dist/$CIBLE/rustup-init"
+  curl --proto '=https' --tlsv1.2 -fsSL "$URL_RUST" -o "$TMP_RUST/rustup-init"
+  curl --proto '=https' --tlsv1.2 -fsSL "$URL_RUST.sha256" -o "$TMP_RUST/rustup-init.sha256"
+  attendu="$(awk '{print $1; exit}' "$TMP_RUST/rustup-init.sha256")"
+  [[ "$attendu" =~ ^[0-9a-f]{64}$ ]] || echec "empreinte de rustup-init illisible."
+  (cd "$TMP_RUST" && echo "$attendu  rustup-init" | sha256sum -c --quiet) \
+    || echec "empreinte de rustup-init differente : installation arretee."
+  chmod 755 "$TMP_RUST/rustup-init"
+  "$TMP_RUST/rustup-init" -y --no-modify-path --profile minimal --default-toolchain "$RUST_TOOLCHAIN"
+  rm -rf "$TMP_RUST"
 fi
 rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
 rustup default "$RUST_TOOLCHAIN"
@@ -126,7 +173,13 @@ github <- function(ref, pkg, version = NULL) {
 # Ordre : les dependances d'abord, le coeur, l'application, puis le connecteur.
 for (p in "happign") if (!requireNamespace(p, lib.loc = lib, quietly = TRUE)) install.packages(p, lib = lib)
 github(paste0("posit-dev/mcptools@v", v("MCPTOOLS_VERSION")), "mcptools", v("MCPTOOLS_VERSION"))
-if (!requireNamespace("lasR", lib.loc = lib, quietly = TRUE)) github(v("LASR_REF"), "lasR")
+# lasR : reinstalle quand LASR_REF change (reference gardee a cote).
+trace_lasr <- file.path(lib, ".lasr_ref")
+if (!requireNamespace("lasR", lib.loc = lib, quietly = TRUE) ||
+    !identical(tryCatch(readLines(trace_lasr), error = function(e) ""), v("LASR_REF"))) {
+  github(v("LASR_REF"), "lasR")
+  writeLines(v("LASR_REF"), trace_lasr)
+}
 github(paste0("pobsteta/foretaccess@v", v("FORETACCESS_VERSION")), "foretaccess", v("FORETACCESS_VERSION"))
 github(paste0("pobsteta/alphaearthnemeton@v", v("ALPHAEARTHNEMETON_VERSION")), "alphaearthnemeton", v("ALPHAEARTHNEMETON_VERSION"))
 github(paste0("pobsteta/nemeton@v", v("NEMETON_VERSION")), "nemeton", v("NEMETON_VERSION"))
@@ -164,13 +217,14 @@ else
   echo "/etc/nemetonmcp.env existe deja : laisse tel quel (comparer avec nemetonmcp.env.exemple)."
 fi
 systemctl daemon-reload
-systemctl enable nemetonmcp >/dev/null
+# Pas de `systemctl enable` ici : le service ne s'active qu'une fois
+# /etc/nemetonmcp.env rempli (README, etape 6.3).
 
 dire "Fini"
 cat <<FIN
 Versions installees : nemeton $NEMETON_VERSION, nemetonshiny $NEMETONSHINY_VERSION, nemetonmcp $NEMETONMCP_VERSION.
 Le service n'est ni demarre ni redemarre par ce script :
-  - premiere installation : completer /etc/nemetonmcp.env, puis  systemctl start nemetonmcp
+  - premiere installation : completer /etc/nemetonmcp.env, puis  systemctl enable --now nemetonmcp
   - mise a jour           : systemctl restart nemetonmcp
 Puis : journalctl -u nemetonmcp -n 20  et  curl -s https://mcp.<domaine>/sante
 FIN
