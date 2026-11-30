@@ -179,18 +179,12 @@
 # Disposition des dossiers du suivi sanitaire d'un projet : `par_source`
 # (`<dossier>_sen2cor`, `<dossier>_theia`, apres la migration du coeur) ou
 # ancienne. Detectee projet par projet, jamais d'apres l'option du processus
-# (nemetonmcp tourne dans le sien, ou elle n'est pas allumee). Regle du coeur
-# (`nemeton::s2_disposition_projet()`, marqueur `.migration_source_s2.json`),
-# completee d'un cas qu'elle ne couvre pas : un dossier suffixe existe alors que
-# l'ancien est absent (projet calcule en disposition par source sans migration).
+# (nemetonmcp tourne dans le sien, ou elle n'est pas allumee). Une seule regle,
+# celle du coeur (decision 117) : `nemeton::s2_disposition_projet()`, qui lit le
+# marqueur `.migration_source_s2.json`. Sans marqueur, ancienne disposition,
+# meme si un dossier suffixe existe.
 .disposition_sante <- function(chemin) {
-  lay <- file.path(chemin, "cache", "layers")
-  if (identical(nemeton::s2_disposition_projet(lay), "par_source")) return("par_source")
-  for (d in .DOSSIERS_SANTE) {
-    suffixes <- file.path(lay, paste0(d, c("_sen2cor", "_theia")))
-    if (any(dir.exists(suffixes)) && !dir.exists(file.path(lay, d))) return("par_source")
-  }
-  "ancienne"
+  nemeton::s2_disposition_projet(file.path(chemin, "cache", "layers"))
 }
 
 # Source lue dans le chemin reellement utilise (`..._sen2cor/`, `..._theia/`),
@@ -325,7 +319,7 @@
   # RECONFORT : couches et palettes du manifeste du coeur.
   # Le coeur choisit lui-meme la racine `reconfort_<source>` : on lui donne
   # l'ancien chemin et la source du projet.
-  rc <- file.path(lay, "reconfort")
+  rc <- .dossier_sante(chemin, "reconfort", "ancienne")$dossier
   racine_rc <- d_rc$dossier
   man <- if (!is.na(zone) && dir.exists(racine_rc)) tryCatch(.avec_disposition(disp,
     nemeton::reconfort_cache_manifest(rc, zone_id = zone, source_s2 = src_projet)),
@@ -336,6 +330,9 @@
       m <- man[i, ]
       f <- Filter(file.exists, c(file.path(lay, m$path), file.path(racine_rc, m$path), m$path))[1]
       if (is.na(f) || !nzchar(f %||% "")) next
+      # Le coeur, appele sans source, peut chercher dans une autre source : on
+      # n'en sert que la source retenue.
+      if (identical(disp, "par_source") && !identical(.source_du_chemin(f, lay), d_rc$source)) next
       annee <- regmatches(m$path, regexpr("(19|20)[0-9]{2}(?=[^0-9]*\\.tif$)", m$path, perl = TRUE))
       leg <- if (isTRUE(m$categorical)) {
         .legende_classes(1:3, tx$rec_cl, .COULEURS_RECONFORT)
