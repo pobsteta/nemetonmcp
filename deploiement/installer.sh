@@ -36,11 +36,15 @@ CODENAME="${VERSION_CODENAME:?}"
 
 # Versions figees : fichier CLE=valeur, lu ligne a ligne (jamais execute).
 CLES="NEMETON_VERSION NEMETONSHINY_VERSION NEMETONMCP_VERSION FORETACCESS_VERSION
-ALPHAEARTHNEMETON_VERSION MCPTOOLS_VERSION LASR_REF CRAN_SNAPSHOT RUST_TOOLCHAIN"
+ALPHAEARTHNEMETON_VERSION MCPTOOLS_VERSION LASR_REF CRAN_SNAPSHOT RUST_TOOLCHAIN
+RUSTUP_VERSION RUSTUP_INIT_SHA256"
+# Chaque cle exigee vient du fichier, jamais de l'environnement du shell.
+for v in $CLES; do unset "$v"; done
 CLES_UNE_LIGNE=" ${CLES//$'\n'/ } "
 VUES=" "
 while IFS= read -r ligne || [ -n "$ligne" ]; do
   case "$ligne" in ''|'#'*) continue ;; esac
+  case "$ligne" in *=*) ;; *) echec "ligne sans « = » dans $VERSIONS : $ligne" ;; esac
   cle="${ligne%%=*}"
   valeur="${ligne#*=}"
   case "$CLES_UNE_LIGNE" in *" $cle "*) ;; *) echec "cle inconnue dans $VERSIONS : $cle" ;; esac
@@ -59,8 +63,12 @@ done
   || echec "LASR_REF doit figer un tag ou un commit : r-lidar/lasR@<tag ou sha> (trouve : $LASR_REF)."
 [[ "$RUST_TOOLCHAIN" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
   || echec "RUST_TOOLCHAIN doit etre une version precise, ex. 1.91.0 (trouve : $RUST_TOOLCHAIN)."
-[[ "$CRAN_SNAPSHOT" =~ /[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] \
-  || echec "CRAN_SNAPSHOT doit finir par une date AAAA-MM-JJ (trouve : $CRAN_SNAPSHOT)." 
+[[ "$CRAN_SNAPSHOT" =~ ^https://.+/[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] \
+  || echec "CRAN_SNAPSHOT doit etre en https:// et finir par une date AAAA-MM-JJ (trouve : $CRAN_SNAPSHOT)."
+[[ "$RUSTUP_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+  || echec "RUSTUP_VERSION doit etre une version precise (trouve : $RUSTUP_VERSION)."
+[[ "$RUSTUP_INIT_SHA256" =~ ^[0-9a-f]{64}$ ]] \
+  || echec "RUSTUP_INIT_SHA256 doit etre une empreinte SHA-256 (64 caracteres hexadecimaux)."
 CRAN_SNAPSHOT="${CRAN_SNAPSHOT//<codename>/$CODENAME}"
 
 dire "1. R et bibliotheques systeme (Ubuntu $CODENAME)"
@@ -107,21 +115,17 @@ R --version | head -1
 dire "2. Chaine Rust ($RUST_TOOLCHAIN) dans $RUSTUP_HOME"
 export RUSTUP_HOME CARGO_HOME PATH="$CARGO_HOME/bin:$PATH"
 if ! command -v rustup >/dev/null 2>&1; then
-  # rustup-init telecharge, verifie par son empreinte publiee, puis lance :
-  # jamais de « curl | sh ».
-  case "$(uname -m)" in
-    x86_64) CIBLE=x86_64-unknown-linux-gnu ;;
-    aarch64) CIBLE=aarch64-unknown-linux-gnu ;;
-    *) echec "architecture non prevue : $(uname -m)" ;;
-  esac
+  # rustup-init a sa version figee, verifie contre l'empreinte inscrite dans
+  # versions.env (relevee a l'avance), pas contre un fichier du meme serveur ;
+  # jamais de « curl | sh ». L'empreinte vaut pour x86_64 (VPS KVM).
+  [ "$(uname -m)" = x86_64 ] \
+    || echec "architecture $(uname -m) : RUSTUP_INIT_SHA256 ne vaut que pour x86_64."
   TMP_RUST="$(mktemp -d)"
-  URL_RUST="https://static.rust-lang.org/rustup/dist/$CIBLE/rustup-init"
+  trap 'rm -rf "$TMP_RUST" "${SCRIPT_R:-}"' EXIT
+  URL_RUST="https://static.rust-lang.org/rustup/archive/$RUSTUP_VERSION/x86_64-unknown-linux-gnu/rustup-init"
   curl --proto '=https' --tlsv1.2 -fsSL "$URL_RUST" -o "$TMP_RUST/rustup-init"
-  curl --proto '=https' --tlsv1.2 -fsSL "$URL_RUST.sha256" -o "$TMP_RUST/rustup-init.sha256"
-  attendu="$(awk '{print $1; exit}' "$TMP_RUST/rustup-init.sha256")"
-  [[ "$attendu" =~ ^[0-9a-f]{64}$ ]] || echec "empreinte de rustup-init illisible."
-  (cd "$TMP_RUST" && echo "$attendu  rustup-init" | sha256sum -c --quiet) \
-    || echec "empreinte de rustup-init differente : installation arretee."
+  (cd "$TMP_RUST" && echo "$RUSTUP_INIT_SHA256  rustup-init" | sha256sum -c --quiet) \
+    || echec "empreinte de rustup-init $RUSTUP_VERSION differente de versions.env : installation arretee."
   chmod 755 "$TMP_RUST/rustup-init"
   "$TMP_RUST/rustup-init" -y --no-modify-path --profile minimal --default-toolchain "$RUST_TOOLCHAIN"
   rm -rf "$TMP_RUST"
@@ -144,7 +148,7 @@ install -d -m 755 "$LIB"
 
 dire "4. Paquets R figes dans $LIB"
 SCRIPT_R="$(mktemp --suffix=.R)"
-trap 'rm -f "$SCRIPT_R"' EXIT
+trap 'rm -rf "${TMP_RUST:-}" "$SCRIPT_R"' EXIT
 cat > "$SCRIPT_R" <<'FIN_R'
 lib <- Sys.getenv("LIB")
 .libPaths(c(lib, .libPaths()))

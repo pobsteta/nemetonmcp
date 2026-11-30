@@ -370,8 +370,9 @@ config_distant <- function(url = .env_mcp("URL"),
   "dans une conversation.")
 
 # Ajoute l'avertissement aux instructions de la reponse `initialize` (apres
-# celles de mcptools, s'il y en a). La reponse est du JSON, ou un flux SSE
-# (`event: message` / `data: {...}`) : on traite alors chaque ligne `data:`.
+# celles de mcptools, s'il y en a). La reponse est du JSON, ou un flux SSE :
+# des evenements separes par une ligne vide, dont les lignes `data:` se
+# recollent par des sauts de ligne (un JSON peut tenir sur plusieurs lignes).
 # Rend `corps` inchange si rien n'a pu etre ajoute. Pure, testee.
 .ajouter_avertissement <- function(corps) {
   if (!is.character(corps) || length(corps) != 1L || !nzchar(corps)) return(corps)
@@ -387,16 +388,24 @@ config_distant <- function(url = .env_mcp("URL"),
   direct <- un_json(corps)
   if (!is.null(direct)) return(direct)
   lignes <- strsplit(corps, "\n", fixed = TRUE)[[1]]
-  donnees <- grep("^data:", lignes)
+  # Numero d'evenement de chaque ligne : une ligne vide ferme l'evenement.
+  evenement <- cumsum(c(0L, utils::head(!nzchar(lignes), -1L)))
+  garder <- rep(TRUE, length(lignes))
   change <- FALSE
-  for (i in donnees) {
-    nouveau <- un_json(sub("^data:\\s?", "", lignes[i]))
+  for (e in unique(evenement)) {
+    idx <- which(evenement == e & startsWith(lignes, "data:"))
+    if (!length(idx)) next
+    # Champ SSE : « data: » puis la valeur, l'espace apres « : » est facultatif.
+    charge <- paste(sub("^data: ?", "", lignes[idx]), collapse = "\n")
+    nouveau <- un_json(charge)
     if (!is.null(nouveau)) {
-      lignes[i] <- paste0("data: ", nouveau)
+      lignes[idx[1]] <- paste0("data: ", nouveau)
+      garder[idx[-1]] <- FALSE
       change <- TRUE
     }
   }
   if (!change) return(corps)
+  lignes <- lignes[garder]
   fin <- if (endsWith(corps, "\n")) "\n" else ""
   paste0(paste(lignes, collapse = "\n"), fin)
 }

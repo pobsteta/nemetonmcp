@@ -17,6 +17,7 @@ Ce que ce dossier contient :
 | `keycloak/client-nemeton-claude.json` | client OAuth de claude.ai |
 | `avertissement.md` | textes de l'avertissement de l'ADR 0002 (page de connexion, connecteur) |
 | `verifier-projets.R` | appelle `lister_projets` sur le VPS, avec la configuration du service |
+| `poser-secret.sh` | pose la clé des liens dans `/etc/nemetonmcp.env` sans l'afficher |
 | `sauvegarde/sauvegarde.env.exemple` | gabarit de la sauvegarde externe, sans secret |
 
 Les décisions appliquées (Pascal, 2026-11-30) : petit VPS sous Ubuntu LTS ; domaine
@@ -298,8 +299,10 @@ ni à Keycloak, ne pose aucun secret et ne démarre pas le service.
    - `NEMETONMCP_VERSION` : la porter à la **release qui contient les corrections de la
      mission 125** (la première après 2026.11.14, publiée par le workflow à la fusion).
      2026.11.14 n'a ni le journal signalé, ni `url_app` neutralisé, ni l'avertissement ;
-   - `LASR_REF` : remplacer `<tag>` par un tag ou un commit de lasR
-     (`git ls-remote --tags https://github.com/r-lidar/lasR`).
+   - `LASR_REF` : lasR n'a **aucun tag**, on fige un commit. La valeur livrée a été
+     relevée le 2026-11-30 ; pour la renouveler,
+     `git ls-remote https://github.com/r-lidar/lasR HEAD`, puis
+     `LASR_REF=r-lidar/lasR@<sha>`.
 
    `installer.sh` refuse une référence lasR sans `@tag` ou `@sha`, un Rust qui ne serait
    pas une version précise, une clé en double et un commentaire en fin de ligne.
@@ -312,7 +315,9 @@ ni à Keycloak, ne pose aucun secret et ne démarre pas le service.
 
    Elle finit par un tableau `paquet / attendu / installe` identique colonne à colonne et
    « nemetonmcp se charge : versions conformes ». Relancer le script ne refait que ce
-   qui manque. Il vérifie l'empreinte de la clé du dépôt CRAN et celle de `rustup-init`,
+   qui manque. Il vérifie l'empreinte de la clé du dépôt CRAN, et celle de `rustup-init`
+   contre la valeur `RUSTUP_INIT_SHA256` inscrite dans `versions.env` (relevée à
+   l'avance, pas relue sur le serveur qui sert le fichier),
    et **retient R** à sa version (`apt-mark hold`) : ni `apt upgrade` ni les mises à jour
    automatiques n'y touchent. `apt-mark showhold` les liste ; monter R est une décision,
    décrite en tête de la section R d'`installer.sh`.
@@ -322,8 +327,9 @@ ni à Keycloak, ne pose aucun secret et ne démarre pas le service.
 
    ```bash
    sudo sed -i 's/<domaine>/'"<domaine>"'/g' /etc/nemetonmcp.env
-   # Clé des liens écrite directement dans le fichier, sans s'afficher :
-   sudo bash -c 's=$(openssl rand -hex 32); sed -i "s/^NEMETON_MCP_SECRET=.*/NEMETON_MCP_SECRET=$s/" /etc/nemetonmcp.env'
+   # Clé des liens écrite dans le fichier sans s'afficher ni passer en argument
+   # d'une commande (donc invisible dans ps) : script deploiement/poser-secret.sh.
+   sudo bash ~/nemetonmcp/deploiement/poser-secret.sh /etc/nemetonmcp.env
    sudo grep -c '^NEMETON_MCP_SECRET=[0-9a-f]\{64\}$' /etc/nemetonmcp.env     # 1
    sudo grep -c '<domaine>' /etc/nemetonmcp.env                              # 0
    sudo systemctl enable --now nemetonmcp

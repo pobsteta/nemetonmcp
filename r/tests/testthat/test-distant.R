@@ -331,6 +331,34 @@ test_that("l'avertissement s'ajoute aussi a une reponse initialize en flux SSE",
   expect_true(endsWith(avec, "\n\n"))
   donnee <- sub("^data: ", "", strsplit(avec, "\n", fixed = TRUE)[[1]][2])
   expect_equal(jsonlite::fromJSON(donnee)$result$instructions, .AVERTISSEMENT_CONNECTEUR)
+  # JSON coupe sur deux lignes data: du meme evenement (recollees par \n).
+  coupe <- sub('"result"', '\n"result"', json, fixed = TRUE)
+  expect_match(coupe, "\n")
+  sse2 <- paste0("event: message\nid: 7\n",
+                 paste0("data: ", strsplit(coupe, "\n", fixed = TRUE)[[1]], collapse = "\n"), "\n\n")
+  avec2 <- .ajouter_avertissement(sse2)
+  l2 <- strsplit(avec2, "\n", fixed = TRUE)[[1]]
+  expect_equal(l2[1:2], c("event: message", "id: 7"))
+  expect_equal(sum(startsWith(l2, "data:")), 1L)
+  expect_equal(jsonlite::fromJSON(sub("^data: ", "", l2[3]))$result$instructions, .AVERTISSEMENT_CONNECTEUR)
+  expect_true(endsWith(avec2, "\n\n"))
+
+  # JSON indente sur n lignes, « data: » sans espace, puis un second evenement
+  # qui n'est pas une reponse : seul le premier change.
+  indente <- jsonlite::toJSON(list(jsonrpc = "2.0", id = 2L, result = list(protocolVersion = "x")),
+                              auto_unbox = TRUE, pretty = TRUE)
+  n <- length(strsplit(indente, "\n", fixed = TRUE)[[1]])
+  expect_gt(n, 3)
+  sse3 <- paste0(paste0("data:", strsplit(indente, "\n", fixed = TRUE)[[1]], collapse = "\n"),
+                 "\n\nevent: ping\ndata: {}\n\n")
+  avec3 <- .ajouter_avertissement(sse3)
+  ev <- strsplit(avec3, "\n\n", fixed = TRUE)[[1]]
+  expect_equal(length(ev), 2L)
+  x3 <- jsonlite::fromJSON(sub("^data: ", "", ev[1]))
+  expect_equal(x3$id, 2L)
+  expect_equal(x3$result$instructions, .AVERTISSEMENT_CONNECTEUR)
+  expect_equal(ev[2], "event: ping\ndata: {}")
+
   # Forme non reconnue : inchangee, et signalee une fois dans le journal.
   expect_equal(.ajouter_avertissement("event: ping\n\n"), "event: ping\n\n")
   rm(list = ls(.sans_avertissement), envir = .sans_avertissement)
