@@ -1,3 +1,7 @@
+# nemetonmcp 2026.11.15 (2026-11-30)
+
+- feat(distant): préparer le déploiement du connecteur sur le VPS Hostinger (mission 125) (#40)
+
 # nemetonmcp 2026.11.14 (2026-11-30)
 
 - fix(rasters): dossiers du suivi sanitaire par source (mission 111) (#39)
