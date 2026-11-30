@@ -2,7 +2,7 @@
 #
 # ## Ce que nemetonmcp lit dans nemeton
 #
-# `nemetonmcp` appelle 13 fonctions exportees du coeur `nemeton` (toujours en
+# `nemetonmcp` appelle 14 fonctions exportees du coeur `nemeton` (toujours en
 # `nemeton::nom()`, declare dans `Imports` de r/DESCRIPTION), et lit des
 # colonnes dans deux tables qu'il rend :
 #
@@ -56,7 +56,8 @@
                                   "mask_polygon", "source_s2"),
   read_fordead_layer          = c("con", "zone_id", "layer", "run_id", "cache_dir",
                                   "apply_zone_mask", "mask_polygon", "source_s2"),
-  reconfort_cache_manifest    = c("cache_dir", "zone_id", "run_id", "include_range", "source_s2")
+  reconfort_cache_manifest    = c("cache_dir", "zone_id", "run_id", "include_range", "source_s2"),
+  s2_disposition_projet       = c("cache_layers_dir")
 )
 
 # Fonctions utilisees par les tests de nemetonmcp seulement (signature).
@@ -81,8 +82,8 @@
 
 .contrat_nemeton_noms <- function() names(.contrat_nemeton_fonctions)
 
-test_that("le contrat nemeton compte 13 fonctions, sans doublon", {
-  expect_length(.contrat_nemeton_noms(), 13L)
+test_that("le contrat nemeton compte 14 fonctions, sans doublon", {
+  expect_length(.contrat_nemeton_noms(), 14L)
   expect_false(anyDuplicated(.contrat_nemeton_noms()) > 0L)
 })
 

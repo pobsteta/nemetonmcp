@@ -179,12 +179,13 @@
 # Disposition des dossiers du suivi sanitaire d'un projet : `par_source`
 # (`<dossier>_sen2cor`, `<dossier>_theia`, apres la migration du coeur) ou
 # ancienne. Detectee projet par projet, jamais d'apres l'option du processus
-# (nemetonmcp tourne dans le sien, ou elle n'est pas allumee) : le marqueur
-# `.migration_source_s2.json` existe, ou un dossier suffixe existe alors que
-# l'ancien est absent.
+# (nemetonmcp tourne dans le sien, ou elle n'est pas allumee). Regle du coeur
+# (`nemeton::s2_disposition_projet()`, marqueur `.migration_source_s2.json`),
+# completee d'un cas qu'elle ne couvre pas : un dossier suffixe existe alors que
+# l'ancien est absent (projet calcule en disposition par source sans migration).
 .disposition_sante <- function(chemin) {
   lay <- file.path(chemin, "cache", "layers")
-  if (file.exists(file.path(lay, ".migration_source_s2.json"))) return("par_source")
+  if (identical(nemeton::s2_disposition_projet(lay), "par_source")) return("par_source")
   for (d in .DOSSIERS_SANTE) {
     suffixes <- file.path(lay, paste0(d, c("_sen2cor", "_theia")))
     if (any(dir.exists(suffixes)) && !dir.exists(file.path(lay, d))) return("par_source")
@@ -192,21 +193,30 @@
   "ancienne"
 }
 
+# Source lue dans le chemin reellement utilise (`..._sen2cor/`, `..._theia/`),
+# ou NULL pour l'ancien dossier non suffixe : l'etiquette `source_s2` vient du
+# dossier lu, jamais de la source declaree.
+.source_du_chemin <- function(f, lay = NULL) {
+  f <- f[1]
+  if (is.null(f) || is.na(f)) return(NULL)
+  if (!is.null(lay) && startsWith(f, lay)) f <- substring(f, nchar(lay) + 1L)
+  m <- regmatches(f, regexpr("_(sen2cor|theia)(/|$)", f))
+  if (length(m)) sub("^_([a-z0-9]+).*$", "\\1", m) else NULL
+}
+
 # Dossier d'une methode de sante (`fordead`, `fast`, `reconfort`) pour une
 # disposition et une source donnees : la seule fonction qui porte ces noms.
-# Ancienne disposition : le dossier sans suffixe. Par source : le dossier de la
-# source du projet (ou, a defaut, de la source par defaut de la methode), avec
-# l'ancien emplacement en repli s'il existe seul. Rend aussi la source
-# effective (NULL en ancienne disposition sans source dans `metadata.json`).
+# Ancienne disposition : le dossier sans suffixe, sans source. Par source : le
+# dossier de la source du projet (ou, a defaut, de la source par defaut de la
+# methode) ; s'il n'existe pas, rien n'est servi d'un autre dossier. La source
+# rendue est celle du dossier retenu.
 .dossier_sante <- function(chemin, methode, disposition = .disposition_sante(chemin),
                            source = .source_s2_projet(chemin)) {
   lay <- file.path(chemin, "cache", "layers")
   ancien <- file.path(lay, .DOSSIERS_SANTE[[methode]])
-  if (!identical(disposition, "par_source")) return(list(dossier = ancien, source = source))
-  eff <- source %||% .SOURCE_DEFAUT_SANTE[[methode]]
-  d <- paste0(ancien, "_", eff)
-  if (!dir.exists(d) && dir.exists(ancien)) d <- ancien
-  list(dossier = d, source = eff)
+  if (!identical(disposition, "par_source")) return(list(dossier = ancien, source = NULL))
+  d <- paste0(ancien, "_", source %||% .SOURCE_DEFAUT_SANTE[[methode]])
+  list(dossier = d, source = .source_du_chemin(d, lay))
 }
 
 # Tous les dossiers de la methode que la disposition peut porter (pour
@@ -252,7 +262,8 @@
   ajouter <- function(x) couches[[x$id]] <<- x
   lay <- file.path(chemin, "cache", "layers")
   disp <- .disposition_sante(chemin)
-  src_projet <- .source_s2_projet(chemin)
+  # La source n'est donnee au coeur que pour la disposition par source.
+  src_projet <- if (identical(disp, "par_source")) .source_s2_projet(chemin)
   zone <- .zone_suivi(chemin, disp)
   d_fd <- .dossier_sante(chemin, "fordead", disp, src_projet)
   d_fa <- .dossier_sante(chemin, "fast", disp, src_projet)
@@ -315,16 +326,15 @@
   # Le coeur choisit lui-meme la racine `reconfort_<source>` : on lui donne
   # l'ancien chemin et la source du projet.
   rc <- file.path(lay, "reconfort")
-  racines_rc <- unique(c(rc, file.path(lay, c("reconfort_sen2cor", "reconfort_theia"))))
-  man <- if (!is.na(zone) && any(dir.exists(racines_rc))) tryCatch(.avec_disposition(disp,
+  racine_rc <- d_rc$dossier
+  man <- if (!is.na(zone) && dir.exists(racine_rc)) tryCatch(.avec_disposition(disp,
     nemeton::reconfort_cache_manifest(rc, zone_id = zone, source_s2 = src_projet)),
     error = function(e) NULL)
-  src_rc <- (if (is.data.frame(man)) attr(man, "source_s2")) %||% d_rc$source
   n_rec <- 0L
   if (is.data.frame(man) && nrow(man)) {
     for (i in seq_len(nrow(man))) {
       m <- man[i, ]
-      f <- Filter(file.exists, c(file.path(lay, m$path), file.path(racines_rc, m$path), m$path))[1]
+      f <- Filter(file.exists, c(file.path(lay, m$path), file.path(racine_rc, m$path), m$path))[1]
       if (is.na(f) || !nzchar(f %||% "")) next
       annee <- regmatches(m$path, regexpr("(19|20)[0-9]{2}(?=[^0-9]*\\.tif$)", m$path, perl = TRUE))
       leg <- if (isTRUE(m$categorical)) {
@@ -338,7 +348,7 @@
       ajouter(list(id = id, theme = "sante",
                    libelle = tx[[id]] %||% id, source = "RECONFORT (nemeton, DSF)",
                    lire = local({ f <- f; function() terra::rast(f)[[1]] }), sources = f,
-                   source_s2 = src_rc,
+                   source_s2 = .source_du_chemin(f, lay),
                    legende = leg, date = if (length(annee)) annee else NULL))
       n_rec <- n_rec + 1L
     }
@@ -688,6 +698,13 @@ vue_rasters <- function(projet, couche = NULL, date = NULL, langue = "fr",
   })
 }
 
+# Cle du cache d'une couche : change avec ses fichiers, les unites, les reglages
+# et la source Sentinel-2 du dossier lu.
+.cle_couche <- function(cc, cle_ug, max_px, langue) {
+  paste(.FORMAT_RASTERS, .cle_fichiers(cc$sources), cle_ug, max_px, langue,
+        cc$source_s2 %||% "", as.character(utils::packageVersion("nemetonmcp")), sep = "|")
+}
+
 # Paquet complet de vue_rasters (voir sa documentation).
 .paquet_rasters <- function(id, chemin, cat_r, dossier, dossier_img, langue, max_px, theme = NULL) {
   # Paquet complet : manifeste, unites de gestion et toutes les images. Une
@@ -702,8 +719,7 @@ vue_rasters <- function(projet, couche = NULL, date = NULL, langue = "fr",
   insee <- tryCatch(as.character(.ns("load_parcels")(id)$code_insee[1]), error = function(e) NA)
   images <- character()
   entrees <- lapply(cat_r$couches, function(cc) {
-    cle <- paste(.FORMAT_RASTERS, .cle_fichiers(cc$sources), cle_ug, max_px, langue,
-                 cc$source_s2 %||% "", as.character(utils::packageVersion("nemetonmcp")), sep = "|")
+    cle <- .cle_couche(cc, cle_ug, max_px, langue)
     e <- avant[[cc$id]]
     imgs <- file.path(dossier, c(e$image, vapply(e$frise %||% list(), function(x) x$image %||% "", "")))
     if (!is.null(e) && identical(e$cle, cle) && length(e$image) && all(file.exists(imgs))) {

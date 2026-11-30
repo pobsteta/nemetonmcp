@@ -266,12 +266,67 @@ test_that("l'option du processus est restauree apres l'appel, allumee ou non au 
   expect_null(getOption("nemeton.dossiers_par_source"))
 })
 
-test_that("la cle du cache d'images change avec la source", {
-  d1 <- projet_sante(withr::local_tempdir(), "fordead_sen2cor", "fast_alert_mask_sen2cor",
-                     "reconfort_sen2cor", metadata = list(monitoring_zone_id = 7, source_s2 = "sen2cor"))
-  d2 <- projet_sante(withr::local_tempdir(), "fordead_theia", "fast_alert_mask_theia",
-                     "reconfort_theia", metadata = list(monitoring_zone_id = 7, source_s2 = "theia"))
-  a <- .catalogue_rasters(d1, "fr")$couches$fast_ndvi_count$source_s2
-  b <- .catalogue_rasters(d2, "fr")$couches$fast_ndvi_count$source_s2
-  expect_false(identical(a, b))
+test_that("la cle du cache d'images change avec la source, a fichiers identiques", {
+  cc <- list(sources = character(), source_s2 = "sen2cor")
+  cle <- function(x) .cle_couche(x, "ug", 1600L, "fr")
+  expect_false(identical(cle(cc), cle(modifyList(cc, list(source_s2 = "theia")))))
+  expect_false(identical(cle(cc), cle(modifyList(cc, list(source_s2 = NULL)))))
+  expect_identical(cle(cc), cle(cc))
+})
+
+test_that("source_s2 vient du dossier lu : ancien dossier non suffixe, aucune etiquette", {
+  # metadata.json declare theia, mais les couches sont dans l'ancienne disposition.
+  d <- projet_sante(withr::local_tempdir(), "fordead", "fast_alert_mask", "reconfort",
+                    metadata = list(monitoring_zone_id = 7, source_s2 = "theia"))
+  expect_equal(.disposition_sante(d), "ancienne")
+  expect_null(.dossier_sante(d, "fordead")$source)
+  cat_r <- .catalogue_rasters(d, "fr")
+  for (id in c("fordead_severite", "fast_ndvi_count", "reconfort_classes")) {
+    expect_true(id %in% names(cat_r$couches), info = id)
+    expect_null(cat_r$couches[[id]]$source_s2, info = id)
+  }
+  e <- .entree_couche(cat_r$couches$fast_ndvi_count, list(emprise = NULL), "rasters/x.png")
+  expect_false("theia" %in% unlist(e$source_s2))
+})
+
+test_that("marqueur de migration seul : disposition par source (regle du coeur)", {
+  d <- projet_sante(withr::local_tempdir(), "fordead_sen2cor", "fast_alert_mask_sen2cor",
+                    "reconfort_theia", marqueur = TRUE)
+  expect_equal(nemeton::s2_disposition_projet(file.path(d, "cache", "layers")), "par_source")
+  expect_equal(.disposition_sante(d), "par_source")
+})
+
+test_that("dossier suffixe sans ancien ni marqueur : disposition par source ; avec l'ancien : ancienne", {
+  d <- projet_sante(withr::local_tempdir(), "fordead_sen2cor", "fast_alert_mask_sen2cor", "reconfort_sen2cor")
+  expect_false(file.exists(file.path(d, "cache", "layers", ".migration_source_s2.json")))
+  expect_equal(.disposition_sante(d), "par_source")
+  # L'ancien dossier existe aussi : pas de bascule.
+  for (n in c("fordead", "fast_alert_mask", "reconfort")) dir.create(file.path(d, "cache", "layers", n))
+  expect_equal(.disposition_sante(d), "ancienne")
+})
+
+test_that("dossier suffixe d'une autre source que la source declaree : rien n'est servi ni etiquete", {
+  # metadata.json declare theia, seules les couches sen2cor existent.
+  d <- projet_sante(withr::local_tempdir(), "fordead_sen2cor", "fast_alert_mask_sen2cor",
+                    "reconfort_sen2cor", metadata = list(monitoring_zone_id = 7, source_s2 = "theia"))
+  expect_equal(.disposition_sante(d), "par_source")
+  expect_match(.dossier_sante(d, "fordead")$dossier, "fordead_theia$")
+  cat_r <- .catalogue_rasters(d, "fr")
+  etiquettes <- unlist(lapply(cat_r$couches, function(cc) cc$source_s2))
+  expect_false(any(c("fordead_severite", "fast_ndvi_count", "reconfort_classes") %in% names(cat_r$couches)))
+  expect_false("sen2cor" %in% etiquettes)
+  # Et la source declaree, quand son dossier existe, est celle qui est lue et etiquetee.
+  dir.create(file.path(d, "cache", "layers", "fast_alert_mask_theia", "zone_7"), recursive = TRUE)
+  file.copy(list.files(file.path(d, "cache", "layers", "fast_alert_mask_sen2cor", "zone_7"), full.names = TRUE),
+            file.path(d, "cache", "layers", "fast_alert_mask_theia", "zone_7"))
+  cat_r <- .catalogue_rasters(d, "fr")
+  expect_equal(cat_r$couches$fast_ndvi_count$source_s2, "theia")
+  expect_false("fordead_severite" %in% names(cat_r$couches))
+})
+
+test_that(".source_du_chemin lit le suffixe du dossier, pas un nom de projet", {
+  lay <- "/x/sen2cor_projet/cache/layers"
+  expect_equal(.source_du_chemin(file.path(lay, "reconfort_theia/zone_7/a.tif"), lay), "theia")
+  expect_null(.source_du_chemin(file.path(lay, "reconfort/zone_7/a.tif"), lay))
+  expect_null(.source_du_chemin(NULL))
 })
