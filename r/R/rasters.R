@@ -42,6 +42,8 @@
       reconfort = "Lancer RECONFORT dans nemetonshiny (Suivi sanitaire).",
       accessibilite = "Lancer l'analyse dans nemetonshiny (Accessibilit\u00e9).",
       regeneration = "Lancer la r\u00e9g\u00e9n\u00e9ration dans nemetonshiny (R\u00e9g\u00e9n\u00e9ration)."),
+    source_repli = "%s (repli : %s indisponible)",
+    source_ecart = "%s (source d\u00e9clar\u00e9e : %s)",
     regen_var = c(priorite = "Indice de priorit\u00e9", sensibilite = "Sensibilit\u00e9 microclimatique",
                   d_tmax = "\u0394T\u00b0max sous couvert (\u00b0C)", d_vpd = "\u0394VPD sous couvert (kPa)")
   ),
@@ -73,6 +75,8 @@
       reconfort = "Run RECONFORT in nemetonshiny (Health monitoring).",
       accessibilite = "Run the analysis in nemetonshiny (Accessibility).",
       regeneration = "Run regeneration in nemetonshiny (Regeneration)."),
+    source_repli = "%s (fallback: %s unavailable)",
+    source_ecart = "%s (declared source: %s)",
     regen_var = c(priorite = "Priority index", sensibilite = "Microclimatic sensitivity",
                   d_tmax = "Sub-canopy \u0394T\u00b0max (\u00b0C)", d_vpd = "Sub-canopy \u0394VPD (kPa)")
   )
@@ -98,7 +102,7 @@
 .RASTER_MAX_PX <- 1600L
 # Format des entrees du manifeste : a augmenter quand il change, pour que le
 # cache des couches (cle `cle`) ne resserve pas d'anciennes entrees.
-.FORMAT_RASTERS <- 5L
+.FORMAT_RASTERS <- 6L
 # Contexte hors des unites de gestion : les rasters de suivi couvrent toute
 # la zone de suivi (bien plus large que la foret). Les pixels au-dela des UG
 # (plus une marge, pour garder les pixels de bordure) sont peints en gris
@@ -166,13 +170,14 @@
 .DOSSIERS_SANTE <- c(fordead = "fordead", fast = "fast_alert_mask", reconfort = "reconfort")
 .SOURCE_DEFAUT_SANTE <- c(fordead = "sen2cor", fast = "sen2cor", reconfort = "theia")
 .SOURCES_S2 <- c("sen2cor", "theia")
+.NOMS_SOURCES_S2 <- c(sen2cor = "Sen2Cor", theia = "Theia")
 
 # Source Sentinel-2 du projet (`metadata.json` : `source_s2`), ou NULL : chaque
 # methode prend alors sa source par defaut.
 .source_s2_projet <- function(chemin) {
   meta <- tryCatch(suppressWarnings(jsonlite::read_json(file.path(chemin, "metadata.json"))),
                    error = function(e) list())
-  s <- meta$source_s2
+  s <- meta[["source_s2"]]
   if (is.character(s) && length(s) == 1L && !is.na(s) && s %in% .SOURCES_S2) s else NULL
 }
 
@@ -200,17 +205,86 @@
 
 # Dossier d'une methode de sante (`fordead`, `fast`, `reconfort`) pour une
 # disposition et une source donnees : la seule fonction qui porte ces noms.
-# Ancienne disposition : le dossier sans suffixe, sans source. Par source : le
-# dossier de la source du projet (ou, a defaut, de la source par defaut de la
-# methode) ; s'il n'existe pas, rien n'est servi d'un autre dossier. La source
-# rendue est celle du dossier retenu.
+# Ancienne disposition : le dossier sans suffixe, sans source. Par source, dans
+# l'ordre de lecture du coeur (mission 124) : le dossier de la source declaree
+# (celle du projet, a defaut celle de la methode), puis celui de l'autre source,
+# puis l'ancien dossier sans suffixe ; le premier qui satisfait `present`
+# (`dir.exists` par defaut) est retenu. Rend `dossier` (le dossier retenu, ou
+# celui de la source declaree quand aucun ne convient), `source` (celle du
+# dossier retenu, NULL pour l'ancien dossier), `declaree`, `repli` (TRUE quand
+# la source lue est connue et differe de la source declaree) et `candidats`
+# (les dossiers dans l'ordre, nommes par leur source, `ancien` pour le dernier).
+# En disposition par source, `dossier`, `source` et `repli` ne sont
+# qu'indicatifs : les lecteurs du coeur refont eux-memes la recherche, et la
+# source reellement lue vient de leurs attributs (`.source_lue()`). Seuls FAST
+# (liste ici) et les candidats s'appuient sur ce choix.
 .dossier_sante <- function(chemin, methode, disposition = .disposition_sante(chemin),
-                           source = .source_s2_projet(chemin)) {
+                           source = .source_s2_projet(chemin), present = dir.exists) {
   lay <- file.path(chemin, "cache", "layers")
   ancien <- file.path(lay, .DOSSIERS_SANTE[[methode]])
-  if (!identical(disposition, "par_source")) return(list(dossier = ancien, source = NULL))
-  d <- paste0(ancien, "_", source %||% .SOURCE_DEFAUT_SANTE[[methode]])
-  list(dossier = d, source = .source_du_chemin(d, lay))
+  if (!identical(disposition, "par_source")) {
+    return(list(dossier = ancien, source = NULL, declaree = NULL, repli = FALSE,
+                candidats = list(ancien = ancien)))
+  }
+  declaree <- source %||% unname(.SOURCE_DEFAUT_SANTE[[methode]])
+  ordre <- c(declaree, setdiff(.SOURCES_S2, declaree))
+  candidats <- c(as.list(stats::setNames(paste0(ancien, "_", ordre), ordre)), list(ancien = ancien))
+  retenu <- Find(function(d) isTRUE(present(d)), candidats) %||% candidats[[declaree]]
+  src <- .source_du_chemin(retenu, lay)
+  list(dossier = retenu, source = src, declaree = declaree,
+       repli = !is.null(src) && !identical(src, declaree), candidats = candidats)
+}
+
+# Source reellement lue par un lecteur du coeur : les attributs `source_s2` et
+# `source_s2_repli` qu'il pose dans un projet range par source (NA : l'ancien
+# dossier, source inconnue). Rend `source` (NULL si inconnue), `repli` (la
+# source lue est connue et differe de la source declaree de `d` : recalcule
+# ici, car le coeur le juge par rapport a la source qu'on lui a passee, qui
+# n'est pas toujours la source declaree) et `dossier` : celui du chemin
+# reellement lu quand `chemin` est donne, sinon celui de la source lue parmi
+# les candidats de `d`, l'ancien dossier a defaut. Ancienne disposition :
+# l'ancien dossier, sans source.
+.source_lue <- function(x, d, disposition, chemin = NULL) {
+  if (!identical(disposition, "par_source") || is.null(x)) {
+    return(list(source = NULL, repli = FALSE, dossier = d$candidats$ancien))
+  }
+  s <- attr(x, "source_s2", exact = TRUE)
+  s <- if (is.character(s) && length(s) == 1L && !is.na(s) && s %in% .SOURCES_S2) s else NULL
+  s_dossier <- if (!is.null(chemin) && !is.na(chemin)) {
+    .source_du_chemin(chemin, dirname(d$candidats$ancien))
+  } else s
+  list(source = s, repli = !is.null(s) && !identical(s, d$declaree),
+       dossier = if (is.null(s_dossier)) d$candidats$ancien else d$candidats[[s_dossier]])
+}
+
+# Libelle de la source Sentinel-2 d'une couche (FR ou EN), ou NULL si la source
+# est inconnue. Repli : quand le dossier lu n'est pas celui de la source
+# declaree, "Theia (repli : Sen2Cor indisponible)" ; quand il l'est (FAST :
+# fichier etiquete d'une autre source que son dossier), le libelle reste
+# factuel : "Theia (source declaree : Sen2Cor)".
+.libelle_source <- function(source, declaree, repli, tx, source_dossier = source) {
+  if (is.null(source)) return(NULL)
+  nom <- .NOMS_SOURCES_S2[[source]]
+  if (!isTRUE(repli) || is.null(declaree)) return(nom)
+  modele <- if (identical(source_dossier, declaree)) tx$source_ecart else tx$source_repli
+  sprintf(modele, nom, .NOMS_SOURCES_S2[[declaree]])
+}
+
+# Champs de source d'une couche : `source_s2`, `source_s2_repli` (disposition
+# par source seulement) et `source_s2_libelle` ; le libelle de la couche dit le
+# repli. Ancienne disposition : aucun champ nouveau, libelle inchange.
+.avec_source <- function(couche, source, declaree, repli, disposition, tx, source_dossier = source) {
+  # `[<-` garde l'element meme NULL : `cc$source_s2` ne doit jamais retomber, par
+  # correspondance partielle, sur `source_s2_repli`.
+  couche["source_s2"] <- list(source)
+  if (!identical(disposition, "par_source")) return(couche)
+  couche$source_s2_repli <- isTRUE(repli)
+  # Toujours present par source, `NULL` (JSON `null`) quand la source est inconnue.
+  couche["source_s2_libelle"] <- list(.libelle_source(source, declaree, repli, tx, source_dossier))
+  if (isTRUE(repli) && !is.null(couche$source_s2_libelle)) {
+    couche$libelle <- paste(couche$libelle, couche$source_s2_libelle, sep = " \u00b7 ")
+  }
+  couche
 }
 
 # Tous les dossiers de la methode que la disposition peut porter (pour
@@ -260,79 +334,114 @@
   src_projet <- if (identical(disp, "par_source")) .source_s2_projet(chemin)
   zone <- .zone_suivi(chemin, disp)
   d_fd <- .dossier_sante(chemin, "fordead", disp, src_projet)
-  d_fa <- .dossier_sante(chemin, "fast", disp, src_projet)
   d_rc <- .dossier_sante(chemin, "reconfort", disp, src_projet)
+  # FAST est liste ici (un masque par indice et par mode) : le dossier retenu
+  # est le premier, dans l'ordre du coeur, qui porte des masques de la zone.
+  motif_fast <- "^fast_alert_[A-Z]+_[a-z]+_.*\\.tif$"
+  fichiers_fast <- function(d) {
+    if (is.na(zone)) return(character())
+    list.files(file.path(d, paste0("zone_", zone)), pattern = motif_fast, full.names = TRUE)
+  }
+  d_fa <- .dossier_sante(chemin, "fast", disp, src_projet,
+                         present = function(d) length(fichiers_fast(d)) > 0L)
+
+  # Les lecteurs du coeur recoivent l'ancien dossier et la source du projet :
+  # dans un projet range par source, ils suivent eux-memes l'ordre de lecture
+  # (source declaree, autre source, ancien dossier) et disent la source lue
+  # (attributs `source_s2`, `source_s2_repli`). Aucun precontrole ici.
 
   # FORDEAD : masque de severite 0-4 (classe 0 transparente) et date de
   # premiere anomalie ; la frise montre la severite des pixels detectes
   # avant chaque date (meme filtrage cumulatif que l'application).
-  cd <- d_fd$dossier
-  sev <- if (!is.na(zone) && dir.exists(cd)) tryCatch(.avec_disposition(disp,
+  cd <- d_fd$candidats$ancien
+  sev <- if (!is.na(zone)) tryCatch(.avec_disposition(disp,
     nemeton::read_fordead_dieback_mask(NULL, zone_id = zone, cache_dir = cd, source_s2 = src_projet)),
     error = function(e) NULL)
   if (!is.null(sev)) {
+    lu_fd <- .source_lue(sev, d_fd, disp)
+    # La date de premiere anomalie est cherchee d'abord dans la source du masque.
     fa <- tryCatch(.avec_disposition(disp,
       nemeton::read_fordead_layer(NULL, zone_id = zone, layer = "first_anomaly", cache_dir = cd,
-                                  source_s2 = src_projet)),
+                                  source_s2 = lu_fd$source %||% src_projet)),
       error = function(e) NULL)
+    # Le coeur peut la trouver ailleurs que le masque (autre source, ancien
+    # dossier) : une date d'une autre source ne s'applique pas a ce masque, ni
+    # en couche ni en frise. On ne la sert pas.
+    lu_fa <- .source_lue(fa, d_fd, disp)
+    if (!identical(lu_fa$source, lu_fd$source)) fa <- NULL
     leg <- .legende_classes(0:4, tx$sev, .COULEURS_SEVERITE, transparentes = 0)
-    src_fd <- list.files(file.path(cd, paste0("zone_", zone)), recursive = TRUE, full.names = TRUE)
-    ajouter(list(id = "fordead_severite", theme = "sante", libelle = tx$fordead_severite,
+    src_fd <- list.files(file.path(lu_fd$dossier, paste0("zone_", zone)), recursive = TRUE, full.names = TRUE)
+    ajouter(.avec_source(list(id = "fordead_severite", theme = "sante", libelle = tx$fordead_severite,
                  source = "FORDEAD (nemeton, Sentinel-2)", lire = function() sev, legende = leg,
-                 sources = src_fd, source_s2 = d_fd$source,
+                 sources = src_fd,
                  premiere = fa,
                  frise = if (!is.null(fa)) function(date) {
                    jours <- as.numeric(as.Date(date))
                    terra::ifel(fa <= jours, sev, NA)
-                 }))
+                 }), lu_fd$source, d_fd$declaree, lu_fd$repli, disp, tx))
     if (!is.null(fa)) {
       rng <- range(terra::values(fa, mat = FALSE), na.rm = TRUE)
       if (all(is.finite(rng))) {
-        ajouter(list(id = "fordead_premiere_anomalie", theme = "sante", libelle = tx$fordead_premiere,
+        ajouter(.avec_source(list(id = "fordead_premiere_anomalie", theme = "sante", libelle = tx$fordead_premiere,
                      source = "FORDEAD (nemeton, Sentinel-2)", lire = function() fa, sources = src_fd,
-                     source_s2 = d_fd$source,
-                     legende = .legende_continue(rng[1], rng[2], "RdYlBu", inverser = TRUE, format = "date")))
+                     legende = .legende_continue(rng[1], rng[2], "RdYlBu", inverser = TRUE, format = "date")),
+                     lu_fa$source, d_fd$declaree, lu_fa$repli, disp, tx))
       }
     }
   } else absentes$fordead <- tx$absente$fordead
 
   # FAST : masques d'alerte en quartiles 1-4, un par indice et par mode ; le
-  # plus recent de chaque.
-  fast <- if (!is.na(zone)) list.files(file.path(d_fa$dossier, paste0("zone_", zone)),
-                                       pattern = "^fast_alert_[A-Z]+_[a-z]+_.*\\.tif$", full.names = TRUE)
+  # plus recent de chaque. Par source, l'etiquette de chaque masque vient du
+  # lecteur du coeur : le tag `source_s2` du fichier prime sur son dossier.
+  fast <- fichiers_fast(d_fa$dossier)
   if (length(fast)) {
-    cle <- sub("^fast_alert_([A-Z]+)_([a-z]+)_.*$", "\\1|\\2", basename(fast))
     fast <- fast[order(file.mtime(fast), decreasing = TRUE)]
     cle <- sub("^fast_alert_([A-Z]+)_([a-z]+)_.*$", "\\1|\\2", basename(fast))
     for (i in which(!duplicated(cle))) {
       p <- strsplit(cle[i], "|", fixed = TRUE)[[1]]
       f <- fast[i]
-      ajouter(list(id = tolower(paste("fast", p[1], p[2], sep = "_")), theme = "sante",
+      src_fa <- d_fa$source
+      repli_fa <- d_fa$repli
+      if (identical(disp, "par_source")) {
+        m <- tryCatch(.avec_disposition(disp, nemeton::read_fast_alert_mask(
+          NULL, zone_id = zone, run_id = sub("^fast_alert_(.*)\\.tif$", "\\1", basename(f)),
+          cache_dir = d_fa$candidats$ancien, apply_zone_mask = FALSE, source_s2 = src_projet)),
+          error = function(e) NULL)
+        if (!is.null(m)) {
+          lu_m <- .source_lue(m, d_fa, disp)
+          src_fa <- lu_m$source %||% d_fa$source
+          repli_fa <- lu_m$repli
+        }
+      }
+      ajouter(.avec_source(list(id = tolower(paste("fast", p[1], p[2], sep = "_")), theme = "sante",
                    libelle = sprintf(tx$fast, p[1], p[2]), source = "FAST (nemeton, Sentinel-2)",
                    lire = local({ f <- f; function() terra::rast(f) }), sources = f,
-                   source_s2 = d_fa$source,
                    legende = .legende_classes(0:4, c(tx$sev[1], tx$fast_cl), c(NA, .COULEURS_FAST), transparentes = 0),
-                   date = format(file.mtime(f), "%Y-%m-%d")))
+                   date = format(file.mtime(f), "%Y-%m-%d")),
+                   src_fa, d_fa$declaree, repli_fa, disp, tx, source_dossier = d_fa$source))
     }
   } else absentes$fast <- tx$absente$fast
 
-  # RECONFORT : couches et palettes du manifeste du coeur.
-  # Le coeur choisit lui-meme la racine `reconfort_<source>` : on lui donne
-  # l'ancien chemin et la source du projet.
-  rc <- .dossier_sante(chemin, "reconfort", "ancienne")$dossier
-  racine_rc <- d_rc$dossier
-  man <- if (!is.na(zone) && dir.exists(racine_rc)) tryCatch(.avec_disposition(disp,
+  # RECONFORT : couches et palettes du manifeste du coeur. Le coeur choisit
+  # lui-meme la racine (`reconfort_<source>`, l'autre source, l'ancien
+  # dossier) : on lui donne l'ancien chemin et la source du projet.
+  rc <- d_rc$candidats$ancien
+  man <- if (!is.na(zone)) tryCatch(.avec_disposition(disp,
     nemeton::reconfort_cache_manifest(rc, zone_id = zone, source_s2 = src_projet)),
     error = function(e) NULL)
   n_rec <- 0L
   if (is.data.frame(man) && nrow(man)) {
+    # Chemins du manifeste (absolus en pratique ; relatifs, cherches d'abord
+    # sous le dossier de la source lue). Le dossier dit est celui du chemin
+    # reellement lu, pas celui que suggere l'etiquette.
+    cands <- unique(c(.source_lue(man, d_rc, disp)$dossier, unlist(d_rc$candidats, use.names = FALSE)))
+    resoudre <- function(p) Filter(file.exists, c(file.path(lay, p), p, file.path(cands, p)))[1]
+    chemins <- vapply(as.character(man$path), resoudre, "", USE.NAMES = FALSE)
+    lu_rc <- .source_lue(man, d_rc, disp, chemin = chemins[!is.na(chemins)][1])
     for (i in seq_len(nrow(man))) {
       m <- man[i, ]
-      f <- Filter(file.exists, c(file.path(lay, m$path), file.path(racine_rc, m$path), m$path))[1]
+      f <- chemins[i]
       if (is.na(f) || !nzchar(f %||% "")) next
-      # Le coeur, appele sans source, peut chercher dans une autre source : on
-      # n'en sert que la source retenue.
-      if (identical(disp, "par_source") && !identical(.source_du_chemin(f, lay), d_rc$source)) next
       annee <- regmatches(m$path, regexpr("(19|20)[0-9]{2}(?=[^0-9]*\\.tif$)", m$path, perl = TRUE))
       leg <- if (isTRUE(m$categorical)) {
         .legende_classes(1:3, tx$rec_cl, .COULEURS_RECONFORT)
@@ -342,11 +451,11 @@
       }
       id <- switch(m$role, score = "reconfort_score", classification = "reconfort_classes",
                    probability = "reconfort_proba", paste0("reconfort_", m$id))
-      ajouter(list(id = id, theme = "sante",
+      ajouter(.avec_source(list(id = id, theme = "sante",
                    libelle = tx[[id]] %||% id, source = "RECONFORT (nemeton, DSF)",
                    lire = local({ f <- f; function() terra::rast(f)[[1]] }), sources = f,
-                   source_s2 = .source_du_chemin(f, lay),
-                   legende = leg, date = if (length(annee)) annee else NULL))
+                   legende = leg, date = if (length(annee)) annee else NULL),
+                   lu_rc$source, d_rc$declaree, lu_rc$repli, disp, tx))
       n_rec <- n_rec + 1L
     }
   }
@@ -621,10 +730,18 @@
   paste(format(max(as.numeric(file.mtime(fichiers))), digits = 15), length(fichiers), sep = ":")
 }
 
-# Entree du manifeste d'une couche, sans les fonctions de lecture.
+# Entree du manifeste d'une couche, sans les fonctions de lecture. Les champs
+# `source_s2_repli` et `source_s2_libelle` n'existent qu'en disposition par
+# source : l'ancienne disposition garde exactement ses entrees.
 .entree_couche <- function(cc, rendu, image, extra = list()) {
+  # Par source (`source_s2_repli` pose), les deux champs sont toujours la,
+  # `source_s2_libelle` a `null` quand la source est inconnue.
+  repli <- if ("source_s2_repli" %in% names(cc)) {
+    list(source_s2_repli = cc$source_s2_repli, source_s2_libelle = cc[["source_s2_libelle"]])
+  } else list()
   c(list(id = cc$id, theme = cc$theme, libelle = cc$libelle, source = cc$source,
-         date = cc$date, source_s2 = cc$source_s2, legende = cc$legende, image = image,
+         date = cc$date, source_s2 = cc$source_s2), repli,
+    list(legende = cc$legende, image = image,
          emprise = rendu$emprise, largeur = rendu$largeur, hauteur = rendu$hauteur), extra)
 }
 
@@ -696,10 +813,13 @@ vue_rasters <- function(projet, couche = NULL, date = NULL, langue = "fr",
 }
 
 # Cle du cache d'une couche : change avec ses fichiers, les unites, les reglages
-# et la source Sentinel-2 du dossier lu.
+# et la source Sentinel-2 reellement lue (repli compris) : un repli puis le
+# retour de la source declaree ne ressert pas une vignette perimee.
 .cle_couche <- function(cc, cle_ug, max_px, langue) {
   paste(.FORMAT_RASTERS, .cle_fichiers(cc$sources), cle_ug, max_px, langue,
-        cc$source_s2 %||% "", as.character(utils::packageVersion("nemetonmcp")), sep = "|")
+        cc$source_s2 %||% "", if (isTRUE(cc$source_s2_repli)) "repli" else "",
+        cc$source_s2_libelle %||% "",
+        as.character(utils::packageVersion("nemetonmcp")), sep = "|")
 }
 
 # Paquet complet de vue_rasters (voir sa documentation).
