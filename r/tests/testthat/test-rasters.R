@@ -479,3 +479,126 @@ test_that(".source_du_chemin lit le suffixe du dossier, pas un nom de projet", {
   expect_null(.source_du_chemin(file.path(lay, "reconfort/zone_7/a.tif"), lay))
   expect_null(.source_du_chemin(NULL))
 })
+
+# --- Relecture de 0c9cac3 (mission 126) ---------------------------------------
+
+# Date de premiere anomalie FORDEAD (jours depuis 1970) dans `<dossier>/zone_7/model_r1`.
+ecrire_premiere <- function(d, dossier) {
+  z <- file.path(d, "cache", "layers", dossier, "zone_7", "model_r1")
+  dir.create(z, recursive = TRUE, showWarnings = FALSE)
+  terra::writeRaster(raster_lambert(rep(c(19000, 19500, NA), length.out = 600)),
+                     file.path(z, "first_anomaly.tif"), overwrite = TRUE)
+}
+
+# Aucun libelle d'une couche ne doit dire "source declaree : <la source lue>".
+libelles_sante <- function(cat_r) {
+  unlist(lapply(cat_r$couches, function(cc) c(cc$libelle, cc[["source_s2_libelle"]])))
+}
+
+test_that("FORDEAD : une date de premiere anomalie d'une autre source que le masque n'est pas servie", {
+  d <- projet_sante(withr::local_tempdir(), "fordead_sen2cor", "fast_alert_mask_sen2cor",
+                    "reconfort_sen2cor", metadata = list(monitoring_zone_id = 7, source_s2 = "theia"),
+                    marqueur = TRUE)
+  ecrire_premiere(d, "fordead_theia")
+  for (langue in c("fr", "en")) {
+    cat_r <- .catalogue_rasters(d, langue)
+    sev <- cat_r$couches$fordead_severite
+    expect_equal(sev$source_s2, "sen2cor", info = langue)
+    expect_true(sev$source_s2_repli, info = langue)
+    expect_false("fordead_premiere_anomalie" %in% names(cat_r$couches), info = langue)
+    expect_null(sev$frise, info = langue)
+    expect_null(sev$premiere, info = langue)
+    expect_false(any(grepl("(source déclarée : Theia)", libelles_sante(cat_r), fixed = TRUE)))
+    expect_false(any(grepl("(declared source: Theia)", libelles_sante(cat_r), fixed = TRUE)))
+  }
+  # La date existe aussi dans la source du masque : elle est servie, en repli.
+  ecrire_premiere(d, "fordead_sen2cor")
+  cat_r <- .catalogue_rasters(d, "fr")
+  pa <- cat_r$couches$fordead_premiere_anomalie
+  expect_false(is.null(pa))
+  expect_equal(pa$source_s2, "sen2cor")
+  expect_true(pa$source_s2_repli)
+  expect_equal(pa$source_s2_libelle, "Sen2Cor (repli : Theia indisponible)")
+  expect_false(is.null(cat_r$couches$fordead_severite$frise))
+  expect_false(any(grepl("(source déclarée : Theia)", libelles_sante(cat_r), fixed = TRUE)))
+})
+
+test_that("FORDEAD : masque de l'ancien dossier, date dans un dossier par source, date ecartee", {
+  d <- projet_sante(withr::local_tempdir(), "fordead", "fast_alert_mask", "reconfort",
+                    metadata = list(monitoring_zone_id = 7, source_s2 = "theia"), marqueur = TRUE)
+  ecrire_premiere(d, "fordead_theia")
+  cat_r <- .catalogue_rasters(d, "fr")
+  sev <- cat_r$couches$fordead_severite
+  expect_false(is.null(sev))
+  expect_null(sev$source_s2)
+  expect_false(sev$source_s2_repli)
+  expect_false("fordead_premiere_anomalie" %in% names(cat_r$couches))
+  expect_null(sev$frise)
+  expect_false(any(grepl("_(sen2cor|theia)/", sev$sources)))
+})
+
+test_that("dossier declare present mais vide : FORDEAD et FAST se replient sur l'autre source", {
+  d <- projet_sante(withr::local_tempdir(), "fordead_sen2cor", "fast_alert_mask_sen2cor",
+                    "reconfort_sen2cor", metadata = list(monitoring_zone_id = 7, source_s2 = "theia"),
+                    marqueur = TRUE)
+  lay <- file.path(d, "cache", "layers")
+  for (vide in list(c("fordead_theia", "fast_alert_mask_theia"),
+                    file.path(c("fordead_theia", "fast_alert_mask_theia"), "zone_7"))) {
+    for (v in vide) dir.create(file.path(lay, v), recursive = TRUE, showWarnings = FALSE)
+    for (langue in c("fr", "en")) {
+      cat_r <- .catalogue_rasters(d, langue)
+      attendu <- if (langue == "fr") "Sen2Cor (repli : Theia indisponible)" else "Sen2Cor (fallback: Theia unavailable)"
+      for (id in c("fordead_severite", "fast_ndvi_count")) {
+        cc <- cat_r$couches[[id]]
+        expect_false(is.null(cc), info = paste(id, langue))
+        expect_equal(cc$source_s2, "sen2cor", info = paste(id, langue))
+        expect_true(cc$source_s2_repli, info = paste(id, langue))
+        expect_equal(cc$source_s2_libelle, attendu, info = paste(id, langue))
+        expect_true(all(grepl("_sen2cor/", cc$sources)), info = paste(id, langue))
+      }
+    }
+  }
+})
+
+test_that(".source_lue : repli recalcule contre la source declaree, dossier du chemin lu", {
+  d <- projet_sante(withr::local_tempdir(), "fordead_sen2cor", "fast_alert_mask_sen2cor",
+                    "reconfort_sen2cor", metadata = list(monitoring_zone_id = 7, source_s2 = "theia"),
+                    marqueur = TRUE)
+  lay <- file.path(d, "cache", "layers")
+  ds <- .dossier_sante(d, "reconfort", "par_source", "theia")
+  x <- structure(list(), source_s2 = "theia", source_s2_repli = TRUE)
+  lu <- .source_lue(x, ds, "par_source")
+  expect_equal(lu$source, "theia")
+  expect_false(lu$repli)
+  expect_equal(lu$dossier, file.path(lay, "reconfort_theia"))
+  y <- structure(list(), source_s2 = "sen2cor", source_s2_repli = FALSE)
+  expect_true(.source_lue(y, ds, "par_source")$repli)
+  # Le dossier vient du chemin reellement lu, pas de l'etiquette.
+  expect_equal(.source_lue(x, ds, "par_source", chemin = file.path(lay, "reconfort/zone_7/a.tif"))$dossier,
+               file.path(lay, "reconfort"))
+  expect_equal(.source_lue(x, ds, "par_source", chemin = file.path(lay, "reconfort_sen2cor/zone_7/a.tif"))$dossier,
+               file.path(lay, "reconfort_sen2cor"))
+  expect_equal(.source_lue(x, ds, "par_source", chemin = NA_character_)$dossier, file.path(lay, "reconfort_theia"))
+})
+
+test_that("par source, source inconnue : source_s2_libelle present a null dans l'entree", {
+  d <- projet_sante(withr::local_tempdir(), "fordead", "fast_alert_mask", "reconfort",
+                    metadata = list(monitoring_zone_id = 7, source_s2 = "theia"), marqueur = TRUE)
+  cat_r <- .catalogue_rasters(d, "fr")
+  for (id in c("fordead_severite", "fast_ndvi_count", "reconfort_classes")) {
+    cc <- cat_r$couches[[id]]
+    expect_true("source_s2_libelle" %in% names(cc), info = id)
+    e <- .entree_couche(cc, list(emprise = NULL), "rasters/x.png")
+    expect_true(all(c("source_s2_repli", "source_s2_libelle") %in% names(e)), info = id)
+    expect_null(e$source_s2_libelle, info = id)
+    expect_match(.json(e), "\"source_s2_libelle\":null", fixed = TRUE, info = id)
+  }
+})
+
+test_that("la cle du cache d'images change avec le libelle de source", {
+  cc <- list(sources = character(), source_s2 = "theia", source_s2_repli = TRUE,
+             source_s2_libelle = "Theia (repli : Sen2Cor indisponible)")
+  cle <- function(x) .cle_couche(x, "ug", 1600L, "fr")
+  expect_false(identical(cle(cc), cle(modifyList(cc, list(source_s2_libelle = "Theia (source déclarée : Sen2Cor)")))))
+  expect_identical(cle(cc), cle(cc))
+})
