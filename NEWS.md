@@ -1,3 +1,7 @@
+# nemetonmcp 2026.12.1 (2026-12-01)
+
+- feat(rasters): repli sur l'autre source Sentinel-2, étiqueté (mission 126) (#41)
+
 # nemetonmcp 2026.11.15 (2026-11-30)
 
 - feat(distant): préparer le déploiement du connecteur sur le VPS Hostinger (mission 125) (#40)
