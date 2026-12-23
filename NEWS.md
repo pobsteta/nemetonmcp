@@ -1,3 +1,7 @@
+# nemetonmcp 2026.12.2 (2026-12-23)
+
+- docs: badge méthode Impératrice
+
 # nemetonmcp 2026.12.1 (2026-12-01)
 
 - feat(rasters): repli sur l'autre source Sentinel-2, étiqueté (mission 126) (#41)
