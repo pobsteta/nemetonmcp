@@ -4,7 +4,7 @@
 [![CI](https://github.com/pobsteta/nemetonmcp/actions/workflows/ci.yml/badge.svg)](https://github.com/pobsteta/nemetonmcp/actions/workflows/ci.yml)
 [![Version](https://img.shields.io/github/v/release/pobsteta/nemetonmcp?sort=semver&logo=github&label=version&color=blue)](https://github.com/pobsteta/nemetonmcp/releases/latest)
 [![codecov](https://codecov.io/gh/pobsteta/nemetonmcp/graph/badge.svg)](https://codecov.io/gh/pobsteta/nemetonmcp)
-[![License: EUPL-1.2](https://img.shields.io/badge/License-EUPL--1.2-blue.svg)](https://eupl.eu/1.2/fr/)
+[![License: EUPL-1.2](https://img.shields.io/badge/License-EUPL--1.2-blue.svg)](https://eupl.eu/1.2/fr/) ![Méthode](https://img.shields.io/badge/m%C3%A9thode-Imp%C3%A9ratrice-8d6e63)
 <!-- badges: end -->
 
 Visualisation de [nemeton](https://github.com/pobsteta/nemeton) dans Claude,
