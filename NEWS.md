@@ -1,3 +1,7 @@
+# nemetonmcp 2026.12.3 (2026-12-23)
+
+- docs: badge méthode cliquable vers le site de la méthode
+
 # nemetonmcp 2026.12.2 (2026-12-23)
 
 - docs: badge méthode Impératrice
