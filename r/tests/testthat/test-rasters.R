@@ -602,3 +602,133 @@ test_that("la cle du cache d'images change avec le libelle de source", {
   expect_false(identical(cle(cc), cle(modifyList(cc, list(source_s2_libelle = "Theia (source déclarée : Sen2Cor)")))))
   expect_identical(cle(cc), cle(cc))
 })
+
+# Mission 393 : une couche ou des unites en defaut ne font pas perdre les cartes.
+couche_fictive <- function(id, lire) {
+  list(id = id, theme = "accessibilite", libelle = toupper(id), source = "test",
+       legende = .legende_classes(1:2, c("a", "b"), c("#00ff00", "#ff0000")),
+       lire = lire, sources = character())
+}
+
+paquet_fictif <- function(couches, env = parent.frame()) {
+  d <- withr::local_tempdir(.local_envir = env)
+  dir.create(file.path(d, "rasters"))
+  cat_r <- list(couches = stats::setNames(couches, vapply(couches, `[[`, "", "id")),
+                absentes = list(fast = "a produire"))
+  res <- .paquet_rasters("fictif", d, cat_r, d, file.path(d, "rasters"), "fr", 1600L)
+  list(res = res, man = jsonlite::read_json(file.path(d, "rasters.json")))
+}
+
+bonne <- function() raster_lambert(rep(1:2, length.out = 600))
+
+test_that("premier rendu sans manifeste, et couche en defaut rendue absente avec sa raison", {
+  skip_if_not_installed("png")
+  testthat::local_mocked_bindings(.ugs_rasters = function(...) NULL)
+  p <- paquet_fictif(list(couche_fictive("cassee", function() stop("fichier illisible")),
+                          couche_fictive("saine", bonne)))
+  expect_equal(vapply(p$man$couches, `[[`, "", "id"), "saine")
+  expect_match(p$res$absentes$cassee, "CASSEE.*fichier illisible")
+  expect_match(p$man$absentes$cassee, "fichier illisible")
+  expect_equal(p$res$absentes$fast, "a produire")
+})
+
+test_that("unites illisibles ou de geometrie en defaut : les cartes sortent, la raison est dite", {
+  skip_if_not_installed("png")
+  testthat::local_mocked_bindings(.ugs_rasters = function(...) stop("orientationIndex NaN"))
+  p <- paquet_fictif(list(couche_fictive("saine", bonne)))
+  expect_length(p$man$couches, 1L)
+  expect_match(p$man$absentes$unites, "orientationIndex")
+  expect_null(p$man$couches[[1]]$cle)
+
+  ug <- sf::st_sf(ug_id = "1", label = "UG 1",
+                  geometry = sf::st_sfc(sf::st_point(c(843100, 6685100)), crs = 2154))
+  testthat::local_mocked_bindings(.ugs_rasters = function(...) ug,
+                                  .masque_ugs = function(m, ugs, ...) if (!is.null(ugs)) stop("masque NaN"))
+  p <- paquet_fictif(list(couche_fictive("saine", bonne)))
+  expect_length(p$man$couches, 1L)
+  expect_match(p$man$absentes$unites, "masque NaN")
+})
+
+# Mission 393, reprise : rangement par methode, raisons sans chemin, tampon metrique.
+test_that("rangement par methode (fast/alert_mask_<src>, fordead/<src>, reconfort/<src>) lu, l'ancien aussi", {
+  d <- withr::local_tempdir()
+  lay <- file.path(d, "cache", "layers")
+  poser <- function(...) {
+    z <- file.path(lay, ..., "zone_7")
+    dir.create(z, recursive = TRUE)
+    terra::writeRaster(raster_lambert(rep(0:4, length.out = 600)), file.path(z, "fast_alert_NDVI_count_abc.tif"))
+  }
+  poser("fast", "alert_mask_theia")
+  dir.create(file.path(lay, "fordead", "theia"), recursive = TRUE)
+  dir.create(file.path(lay, "reconfort", "sen2cor"), recursive = TRUE)
+  writeLines("{}", file.path(lay, ".migration_source_s2.json"))
+  writeLines('{"monitoring_zone_id":7}', file.path(d, "metadata.json"))
+  for (m in list(c("fordead", "fordead/theia", "theia"), c("reconfort", "reconfort/sen2cor", "sen2cor"))) {
+    x <- .dossier_sante(d, m[1], "par_source", source = NULL)
+    expect_equal(x$dossier, file.path(lay, m[2]))
+    expect_equal(x$source, m[3])
+    # le coeur recoit toujours l'ancien chemin
+    expect_equal(x$candidats$ancien, file.path(lay, m[1]))
+  }
+  expect_equal(.zone_suivi(withr::local_tempdir(), "par_source"), NA_integer_)
+  unlink(file.path(d, "metadata.json"))
+  expect_equal(.zone_suivi(d, "par_source"), 7L)
+  writeLines('{"monitoring_zone_id":7}', file.path(d, "metadata.json"))
+  cat_r <- .catalogue_rasters(d, "fr")
+  expect_true("fast_ndvi_count" %in% names(cat_r$couches))
+  expect_equal(cat_r$couches$fast_ndvi_count$source_s2, "theia")
+  expect_false("fast" %in% names(cat_r$absentes))
+})
+
+test_that("couche d'accessibilite abimee : absente avec sa raison, les autres sortent", {
+  d <- withr::local_tempdir()
+  acc <- file.path(d, "cache", "accessibility")
+  dir.create(acc, recursive = TRUE)
+  f <- file.path(acc, c("acc_skidder.tif", "acc_porteur.tif", "acc_camion_dfci.tif"))
+  for (x in f) terra::writeRaster(raster_lambert(rep(1:2, length.out = 600)), x, datatype = "INT1U")
+  writeLines("pas un tif", f[2])
+  writeBin(readBin(f[3], "raw", file.size(f[3]) %/% 2), f[3])  # tronque
+  cat_r <- suppressWarnings(.catalogue_rasters(d, "fr"))
+  expect_equal(names(cat_r$couches), "acc_skidder")
+  for (id in c("acc_porteur", "acc_camion_dfci")) {
+    expect_match(cat_r$absentes[[id]], paste0(.textes_rasters("fr")[[id]], " : "), fixed = TRUE)
+    expect_false(grepl(d, cat_r$absentes[[id]], fixed = TRUE))
+  }
+  expect_null(cat_r$absentes$accessibilite)
+})
+
+test_that("une raison ne porte aucun chemin local", {
+  skip_if_not_installed("png")
+  testthat::local_mocked_bindings(.ugs_rasters = function(...) stop("cannot open '/home/x/Mes forets/ugs.json'"))
+  p <- paquet_fictif(list(couche_fictive("cassee", function() stop("~/.cache/a/b.tif: illisible")),
+                          couche_fictive("saine", bonne)))
+  expect_equal(p$man$absentes$unites, "cannot open 'ugs.json'")
+  expect_equal(p$man$absentes$cassee, "CASSEE : b.tif: illisible")
+  expect_equal(.raison(simpleError("C:\\Users\\x\\rasters.json et/ou rien")), "rasters.json et/ou rien")
+})
+
+test_that("statistiques par unite en defaut : la carte sort, la raison est dite", {
+  skip_if_not_installed("png")
+  ug <- sf::st_sf(ug_id = "1", label = "UG 1", geometry = sf::st_sfc(sf::st_polygon(list(rbind(
+    c(843050, 6685050), c(843150, 6685050), c(843150, 6685150), c(843050, 6685050)))), crs = 2154))
+  testthat::local_mocked_bindings(.ugs_rasters = function(...) ug, .stats_ug = function(...) stop("stats NaN"))
+  p <- paquet_fictif(list(couche_fictive("saine", bonne)))
+  expect_length(p$man$couches, 1L)
+  expect_equal(p$man$absentes$unites, "stats NaN")
+  expect_null(p$man$couches[[1]]$cle)
+})
+
+test_that(".masque_ugs : marge en metres, meme avec s2 coupe", {
+  s2 <- suppressMessages(sf::sf_use_s2(FALSE))
+  withr::defer(suppressMessages(sf::sf_use_s2(s2)))
+  ug <- sf::st_sf(ug_id = "1", geometry = sf::st_sfc(sf::st_polygon(list(rbind(
+    c(5, 47), c(5.002, 47), c(5.002, 47.002), c(5, 47.002), c(5, 47)))), crs = 4326))
+  centre <- sf::st_coordinates(sf::st_transform(sf::st_sfc(sf::st_point(c(5.001, 47.001)), crs = 4326), 3857))
+  m <- terra::rast(xmin = centre[1] - 2000, xmax = centre[1] + 2000, ymin = centre[2] - 2000,
+                   ymax = centre[2] + 2000, resolution = 10, crs = "EPSG:3857")
+  dedans <- suppressWarnings(suppressMessages(.masque_ugs(m, ug, 100)))
+  # carre d'environ 152 x 222 m, marge 100 m
+  hectares <- sum(dedans) * (10 * cos(47 * pi / 180))^2 / 1e4
+  expect_gt(hectares, 13)
+  expect_lt(hectares, 17)
+})

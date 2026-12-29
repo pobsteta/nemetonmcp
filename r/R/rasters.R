@@ -170,6 +170,16 @@
 .DOSSIERS_SANTE <- c(fordead = "fordead", fast = "fast_alert_mask", reconfort = "reconfort")
 .SOURCE_DEFAUT_SANTE <- c(fordead = "sen2cor", fast = "sen2cor", reconfort = "theia")
 .SOURCES_S2 <- c("sen2cor", "theia")
+
+# Rangement par methode du coeur : `<methode>/<source>` (FAST :
+# `fast/alert_mask_<source>`). `source = NULL` : l'ancien dossier sans source,
+# deplace (`fast/alert_mask`, `<methode>/ancien`).
+.dossier_methode <- function(lay, methode, source = NULL) {
+  if (identical(methode, "fast")) {
+    return(file.path(lay, "fast", paste(c("alert_mask", source), collapse = "_")))
+  }
+  file.path(lay, methode, source %||% "ancien")
+}
 .NOMS_SOURCES_S2 <- c(sen2cor = "Sen2Cor", theia = "Theia")
 
 # Source Sentinel-2 du projet (`metadata.json` : `source_s2`), ou NULL : chaque
@@ -199,8 +209,8 @@
   f <- f[1]
   if (is.null(f) || is.na(f)) return(NULL)
   if (!is.null(lay) && startsWith(f, lay)) f <- substring(f, nchar(lay) + 1L)
-  m <- regmatches(f, regexpr("_(sen2cor|theia)(/|$)", f))
-  if (length(m)) sub("^_([a-z0-9]+).*$", "\\1", m) else NULL
+  m <- regmatches(f, regexpr("[_/](sen2cor|theia)(/|$)", f))
+  if (length(m)) sub("^[_/]([a-z0-9]+).*$", "\\1", m) else NULL
 }
 
 # Dossier d'une methode de sante (`fordead`, `fast`, `reconfort`) pour une
@@ -221,15 +231,25 @@
 .dossier_sante <- function(chemin, methode, disposition = .disposition_sante(chemin),
                            source = .source_s2_projet(chemin), present = dir.exists) {
   lay <- file.path(chemin, "cache", "layers")
+  # `candidats$ancien` reste l'ancien chemin : c'est celui que recoivent les
+  # lecteurs du coeur, qui trouvent eux-memes le rangement par methode.
   ancien <- file.path(lay, .DOSSIERS_SANTE[[methode]])
+  deplace <- .dossier_methode(lay, methode)
   if (!identical(disposition, "par_source")) {
-    return(list(dossier = ancien, source = NULL, declaree = NULL, repli = FALSE,
+    return(list(dossier = if (isTRUE(present(deplace))) deplace else ancien,
+                source = NULL, declaree = NULL, repli = FALSE,
                 candidats = list(ancien = ancien)))
   }
   declaree <- source %||% unname(.SOURCE_DEFAUT_SANTE[[methode]])
   ordre <- c(declaree, setdiff(.SOURCES_S2, declaree))
-  candidats <- c(as.list(stats::setNames(paste0(ancien, "_", ordre), ordre)), list(ancien = ancien))
-  retenu <- Find(function(d) isTRUE(present(d)), candidats) %||% candidats[[declaree]]
+  # Par source : le rangement par methode s'il est la, sinon le precedent.
+  par_source <- vapply(ordre, function(src) {
+    nouveau <- .dossier_methode(lay, methode, src)
+    if (isTRUE(present(nouveau))) nouveau else paste0(ancien, "_", src)
+  }, "")
+  candidats <- c(as.list(par_source), list(ancien = ancien))
+  essais <- c(as.list(par_source), list(deplace, ancien))
+  retenu <- Find(function(d) isTRUE(present(d)), essais) %||% candidats[[declaree]]
   src <- .source_du_chemin(retenu, lay)
   list(dossier = retenu, source = src, declaree = declaree,
        repli = !is.null(src) && !identical(src, declaree), candidats = candidats)
@@ -292,7 +312,11 @@
 .dossiers_sante_candidats <- function(chemin, disposition) {
   lay <- file.path(chemin, "cache", "layers")
   ancien <- file.path(lay, .DOSSIERS_SANTE)
-  if (identical(disposition, "par_source")) c(ancien, paste0(ancien, "_sen2cor"), paste0(ancien, "_theia")) else ancien
+  methodes <- names(.DOSSIERS_SANTE)
+  deplaces <- vapply(methodes, .dossier_methode, "", lay = lay)
+  if (!identical(disposition, "par_source")) return(c(ancien, deplaces))
+  nouveaux <- unlist(lapply(.SOURCES_S2, function(src) vapply(methodes, .dossier_methode, "", lay = lay, source = src)))
+  unname(c(ancien, paste0(ancien, "_sen2cor"), paste0(ancien, "_theia"), deplaces, nouveaux))
 }
 
 # Execute `expr` avec l'option `nemeton.dossiers_par_source` calee sur la
@@ -465,19 +489,24 @@
   # moteur, plus les classes de distance de debardage.
   acc <- file.path(chemin, "cache", "accessibility")
   n_acc <- 0L
+  illisibles <- 0L
   for (id in c("acc_skidder", "acc_porteur", "acc_camion_dfci", "acc_classes_debardage")) {
     f <- file.path(acc, paste0(id, ".tif"))
     if (!file.exists(f)) next
-    r <- tryCatch(terra::rast(f), error = function(e) NULL)
-    if (is.null(r)) next
-    leg <- .legende_niveaux(r, tx)
+    # La legende lit les valeurs : un fichier abime echoue ici, pas au rendu.
+    leg <- tryCatch(.legende_niveaux(terra::rast(f), tx), error = function(e) e)
+    if (inherits(leg, "error")) {
+      absentes[[id]] <- paste0(tx[[id]], " : ", .raison(leg))
+      illisibles <- illisibles + 1L
+      next
+    }
     ajouter(list(id = id, theme = "accessibilite", libelle = tx[[id]],
                  source = "foretaccess (nemetonshiny)",
                  lire = local({ f <- f; function() terra::rast(f) }), legende = leg, sources = f,
                  date = format(file.mtime(f), "%Y-%m-%d")))
     n_acc <- n_acc + 1L
   }
-  if (!n_acc) absentes$accessibilite <- tx$absente$accessibilite
+  if (!n_acc && !illisibles) absentes$accessibilite <- tx$absente$accessibilite
 
   # Regeneration : carte climatique bivariee (classe 1-100, palette 10 x 10
   # et bornes donnees par le .meta.json du coeur), une par source.
@@ -509,6 +538,13 @@
   if (!length(cl) && !file.exists(regen)) absentes$regeneration <- tx$absente$regeneration
 
   list(couches = couches, absentes = absentes, zone = zone)
+}
+
+# Message d'une erreur sans chemin local (le manifeste part dans la vue mise en
+# ligne) : de chaque chemin, seul le nom du fichier reste.
+.raison <- function(e) {
+  gsub("(?<![[:alnum:]_.])(?:~|[A-Za-z]:)?[/\\\\](?:(?:(?!\\.[A-Za-z0-9]{1,8}[ ,;)])[^/\\\\'\"\n:])+[/\\\\])*", "",
+       conditionMessage(e), perl = TRUE)
 }
 
 # Legende d'un raster categoriel a niveaux (accessibilite) : libelles connus
@@ -585,14 +621,20 @@
 
 # Pixels de la grille `m` (EPSG:3857) a moins de `marge_m` d'une unite de
 # gestion : vecteur logique dans l'ordre de terra::values(), ou NULL sans UG.
-# La marge est prise en metres vrais (buffer sur la sphere, s2), pas en
+# La marge est prise en metres vrais (projection locale), pas en
 # metres Web Mercator, qui s'etirent avec la latitude.
 .masque_ugs <- function(m, ugs, marge_m = .MARGE_UG_M) {
   if (is.null(ugs) || !inherits(ugs, "sf") || !nrow(ugs)) return(NULL)
   g <- sf::st_geometry(ugs)
   g <- g[!sf::st_is_empty(g)]
   if (!length(g)) return(NULL)
-  g <- sf::st_make_valid(sf::st_transform(g, 4326))
+  g <- sf::st_transform(g, 4326)
+  # Projection en metres centree sur les unites : la marge reste en metres vrais
+  # meme quand s2 est coupe (un tampon en degres sortirait du globe).
+  b <- sf::st_bbox(g)
+  metrique <- sprintf("+proj=aeqd +lat_0=%.6f +lon_0=%.6f +datum=WGS84 +units=m",
+                      (b[["ymin"]] + b[["ymax"]]) / 2, (b[["xmin"]] + b[["xmax"]]) / 2)
+  g <- sf::st_make_valid(sf::st_transform(g, metrique))
   if (marge_m > 0) g <- sf::st_buffer(g, marge_m)
   g <- sf::st_transform(sf::st_union(g), 3857)
   z <- terra::rasterize(terra::vect(g), m[[1]], field = 1, touches = TRUE)
@@ -766,7 +808,8 @@
 #'   `"regeneration"` (bundle only; default: the first with a layer).
 #' @return JSON. Bundle: `fichiers` (`manifeste`, `ugs`, `images`, all to
 #'   join to the artifact under `rasters/` for images), `couches` (id, theme,
-#'   label), `absentes` (missing groups, with how to produce them). One
+#'   label), `absentes` (missing groups, with how to produce them; failed
+#'   layers by id, and `unites`, with the reason). One
 #'   layer: its manifest entry, `fichier`, and `png_base64` on demand.
 #' @export
 vue_rasters <- function(projet, couche = NULL, date = NULL, langue = "fr",
@@ -829,13 +872,38 @@ vue_rasters <- function(projet, couche = NULL, date = NULL, langue = "fr",
   # reprend son entree et ses images du manifeste precedent (cle `cle`).
   fichier_man <- file.path(dossier, "rasters.json")
   avant <- tryCatch(jsonlite::read_json(fichier_man), error = function(e) NULL)
-  avant <- stats::setNames(avant$couches, vapply(avant$couches, function(e) e$id %||% "", ""))
+  # Premier rendu : ni manifeste ni couches, setNames(NULL, ...) echouerait.
+  avant <- avant$couches %||% list()
+  avant <- stats::setNames(avant, vapply(avant, function(e) e$id %||% "", ""))
   cle_ug <- .cle_fichiers(file.path(chemin, "data", c("parcels.gpkg", "ugs.json", "indicators.parquet")))
+  # Les unites ne servent qu'au grisage, aux statistiques et aux contours :
+  # en defaut, les cartes sortent sans elles et la raison est dite.
   ugs <- NULL
-  lire_ugs <- function() { if (is.null(ugs)) ugs <<- .ugs_rasters(id, chemin, langue); ugs }
+  ugs_lues <- FALSE
+  raison_ugs <- NULL
+  noter_ugs <- function(e) { raison_ugs <<- raison_ugs %||% .raison(e); NULL }
+  lire_ugs <- function() {
+    if (!ugs_lues) {
+      ugs_lues <<- TRUE
+      ugs <<- tryCatch(.ugs_rasters(id, chemin, langue), error = noter_ugs)
+    }
+    ugs
+  }
+  avec_ugs <- function(expr) tryCatch(expr, error = noter_ugs)
+  rendre <- function(r, legende, fichier) {
+    u <- lire_ugs()
+    tryCatch(.rendre_png(r, legende, fichier, max_px, ugs = u), error = function(e) {
+      if (is.null(u)) stop(e)
+      # Si le rendu passe sans les unites, ce sont elles qui sont en defaut.
+      rd <- .rendre_png(r, legende, fichier, max_px, ugs = NULL)
+      noter_ugs(e)
+      rd
+    })
+  }
+  defauts <- list()
   insee <- tryCatch(as.character(.ns("load_parcels")(id)$code_insee[1]), error = function(e) NA)
   images <- character()
-  entrees <- lapply(cat_r$couches, function(cc) {
+  traiter <- function(cc) {
     cle <- .cle_couche(cc, cle_ug, max_px, langue)
     e <- avant[[cc$id]]
     imgs <- file.path(dossier, c(e$image, vapply(e$frise %||% list(), function(x) x$image %||% "", "")))
@@ -843,32 +911,45 @@ vue_rasters <- function(projet, couche = NULL, date = NULL, langue = "fr",
       images <<- c(images, imgs)
       return(e)
     }
-    r <- tryCatch(cc$lire(), error = function(e) NULL)
-    if (is.null(r)) return(NULL)
+    r <- cc$lire()
     fichier <- file.path(dossier_img, paste0(cc$id, ".png"))
-    rendu <- tryCatch(.rendre_png(r, cc$legende, fichier, max_px, ugs = lire_ugs()), error = function(e) NULL)
-    if (is.null(rendu)) return(NULL)
+    rendu <- rendre(r, cc$legende, fichier)
     images <<- c(images, fichier)
-    extra <- list(par_ug = .stats_ug(r, cc$legende, lire_ugs()))
+    extra <- list(par_ug = avec_ugs(.stats_ug(r, cc$legende, lire_ugs())))
     if (!is.null(cc$frise)) {
       dates <- .dates_frise(range(terra::values(cc$premiere, mat = FALSE), na.rm = TRUE))
       frise <- lapply(dates, function(d) {
         f <- file.path(dossier_img, paste0(cc$id, "_", gsub("-", "", d), ".png"))
-        rd <- tryCatch(.rendre_png(cc$frise(d), cc$legende, f, max_px, ugs = lire_ugs()), error = function(e) NULL)
+        rd <- tryCatch(rendre(cc$frise(d), cc$legende, f), error = function(e) NULL)
         if (is.null(rd)) return(NULL)
         images <<- c(images, f)
         list(date = d, image = paste0("rasters/", basename(f)))
       })
       extra$frise <- Filter(Negate(is.null), frise)
-      extra$serie_ug <- list(dates = dates, surfaces_ha = .serie_frise_ug(r, cc$premiere, dates, lire_ugs()))
+      extra$serie_ug <- list(dates = dates, surfaces_ha = avec_ugs(.serie_frise_ug(r, cc$premiere, dates, lire_ugs())))
     }
-    extra$cle <- cle
+    # Sans cle, une entree rendue sans ses unites sera refaite au prochain appel.
+    if (is.null(raison_ugs)) extra$cle <- cle
     .entree_couche(cc, rendu, paste0("rasters/", basename(fichier)), extra)
+  }
+  entrees <- lapply(cat_r$couches, function(cc) {
+    tryCatch(traiter(cc), error = function(e) {
+      defauts[[cc$id]] <<- paste0(cc$libelle, " : ", .raison(e))
+      NULL
+    })
   })
   entrees <- unname(Filter(Negate(is.null), entrees))
 
   tx <- .textes_rasters(langue)
   ugs <- lire_ugs()
+  fichier_ugs <- NULL
+  if (!is.null(ugs)) {
+    fichier_ugs <- avec_ugs({
+      crs_m <- .crs_metrique(if (is.na(insee)) "" else insee)
+      .ecrire_geojson(.simplifier_wgs84(ugs, 1, crs_m), file.path(dossier, "ugs.geojson"))
+    })
+  }
+  absentes <- c(cat_r$absentes, defauts, if (!is.null(raison_ugs)) list(unites = raison_ugs))
   vars_regen <- if (!is.null(ugs)) sub("^regen_", "", grep("^regen_", names(ugs), value = TRUE)) else character()
   lu <- tryCatch(.lire_projet(id, langue), error = function(e) NULL)
   manifeste <- list(
@@ -879,18 +960,13 @@ vue_rasters <- function(projet, couche = NULL, date = NULL, langue = "fr",
     couches = entrees,
     variables_ug = lapply(vars_regen, function(v) list(id = paste0("regen_", v), theme = "regeneration",
                                                         libelle = unname(tx$regen_var[v]))),
-    absentes = cat_r$absentes
+    absentes = absentes
   )
   writeLines(.json(manifeste), fichier_man, useBytes = TRUE)
   # Images d'une couche disparue ou d'une ancienne frise : retirees.
   vieilles <- setdiff(normalizePath(list.files(dossier_img, pattern = "\\.png$", full.names = TRUE)),
                       normalizePath(images))
   unlink(vieilles)
-  fichier_ugs <- NULL
-  if (!is.null(ugs)) {
-    crs_m <- .crs_metrique(if (is.na(insee)) "" else insee)
-    fichier_ugs <- .ecrire_geojson(.simplifier_wgs84(ugs, 1, crs_m), file.path(dossier, "ugs.geojson"))
-  }
   list(projet = id, dossier = dossier,
        fichiers = list(manifeste = normalizePath(fichier_man), ugs = fichier_ugs,
                        images = unname(normalizePath(images))),
@@ -898,5 +974,5 @@ vue_rasters <- function(projet, couche = NULL, date = NULL, langue = "fr",
        couches = lapply(entrees, function(e) list(id = e$id, theme = e$theme, libelle = e$libelle,
                                                   date = e$date, n_frise = length(e$frise))),
        variables_ug = vapply(manifeste$variables_ug, `[[`, "", "id"),
-       absentes = cat_r$absentes)
+       absentes = absentes)
 }

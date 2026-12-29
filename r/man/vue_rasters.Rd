@@ -37,7 +37,8 @@ detected on or before this date (\code{"YYYY-MM-DD"}).}
 \value{
 JSON. Bundle: \code{fichiers} (\code{manifeste}, \code{ugs}, \code{images}, all to
 join to the artifact under \verb{rasters/} for images), \code{couches} (id, theme,
-label), \code{absentes} (missing groups, with how to produce them). One
+label), \code{absentes} (missing groups, with how to produce them; failed
+layers by id, and \code{unites}, with the reason). One
 layer: its manifest entry, \code{fichier}, and \code{png_base64} on demand.
 }
 \description{
