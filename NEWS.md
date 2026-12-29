@@ -1,6 +1,6 @@
-# nemetonmcp (version de développement)
-
 - fix(rasters): une couche en défaut ne fait plus perdre les autres cartes : elle est listée dans `absentes` avec sa raison ; des unités de gestion illisibles sont signalées (`absentes.unites`) et les cartes sortent sans elles (mission 393)
+- fix(rasters): les masques FAST sont lus dans le rangement par méthode du cœur (`fast/alert_mask_<source>`, et `fordead/<source>`, `reconfort/<source>`), l'ancien restant lu (mission 393)
+- fix(rasters): une couche d'accessibilité illisible est listée dans `absentes` avec sa raison ; aucune raison ne porte de chemin local ; la marge autour des unités reste en mètres quand s2 est coupé (mission 393)
 - fix(rasters): le premier rendu d'un projet, sans `rasters.json` précédent, n'échoue plus (mission 393)
 
 # nemetonmcp 2026.12.3 (2026-12-23)

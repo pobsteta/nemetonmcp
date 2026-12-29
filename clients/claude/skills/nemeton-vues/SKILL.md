@@ -214,6 +214,10 @@ relance aucun calcul : il les pré-rend en PNG géoréférencés.
    `accessibilite`, `regeneration`) porte l'onglet de nemetonshiny qui le
    produit. Si le thème demandé n'a aucune couche, le dire et proposer
    `url_app` plutôt que de publier une vue vide.
+   `absentes` peut aussi porter l'identifiant d'une couche en défaut (par
+   exemple `acc_porteur` : « libellé : raison ») et `unites` (unités de gestion
+   illisibles ou en défaut : cartes sans grisage, statistiques ou contours).
+   La page n'affiche pas ces clés : les dire à l'utilisateur.
 3. Facultatif : `contexte_carto(projet)` pour les routes et l'hydrographie.
 4. Publier la vue Cartes avec :
    - `rasters.json` ← `fichiers.manifeste`
