@@ -21,7 +21,8 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
-const racine = join(dirname(fileURLToPath(import.meta.url)), "..");
+// VERSION_RACINE : les tests font travailler ce script sur une copie du dépôt.
+const racine = process.env.VERSION_RACINE || join(dirname(fileURLToPath(import.meta.url)), "..");
 const chemin = (f) => join(racine, f);
 const lire = (f) => readFileSync(chemin(f), "utf8");
 const FICHIERS = { description: "r/DESCRIPTION", npm: "package.json", plugin: "clients/claude/.claude-plugin/plugin.json", news: "NEWS.md" };

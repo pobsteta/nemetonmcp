@@ -4,17 +4,20 @@ import assert from "node:assert/strict";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
+import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
+
+const script = fileURLToPath(new URL("../../outils/version.mjs", import.meta.url));
 
 test("poser, decider, developper", (t) => {
   const d = mkdtempSync(join(tmpdir(), "version-"));
   t.after(() => rmSync(d, { recursive: true, force: true }));
-  for (const f of ["outils/version.mjs", "r/DESCRIPTION", "package.json", "clients/claude/.claude-plugin/plugin.json", "NEWS.md"]) {
+  for (const f of ["r/DESCRIPTION", "package.json", "clients/claude/.claude-plugin/plugin.json", "NEWS.md"]) {
     mkdirSync(join(d, dirname(f)), { recursive: true });
     cpSync(new URL(`../../${f}`, import.meta.url), join(d, f));
   }
   execFileSync("git", ["init", "-q"], { cwd: d });
-  const cli = (...a) => spawnSync(process.execPath, [join(d, "outils/version.mjs"), ...a], { encoding: "utf8" });
+  const cli = (...a) => spawnSync(process.execPath, [script, ...a], { encoding: "utf8", env: { ...process.env, VERSION_RACINE: d } });
   const npm = () => JSON.parse(readFileSync(join(d, "package.json"), "utf8")).version;
 
   assert.equal(cli("developper").status, 0);
