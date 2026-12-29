@@ -14,12 +14,14 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Seules les CI de PR s'annulent. Sur main, un groupe par commit : sinon le
+  # retour en .9000 annulerait la CI d'une version stable, perdue sans alerte.
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # r/DESCRIPTION = package.json = plugin.json = NEWS.md. Évite qu'une
-  # version publiée ne corresponde pas à ce qui est installé.
+  # r/DESCRIPTION, package.json, plugin.json et, pour une version stable,
+  # l'entrée de tête de NEWS.md doivent concorder.
   versions:
     runs-on: ubuntu-24.04
     timeout-minutes: 5

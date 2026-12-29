@@ -245,38 +245,37 @@ cd r && Rscript -e 'devtools::test()'
 
 À chaque PR et sur `main`, le workflow **CI** vérifie :
 
-- que la version est la même dans `r/DESCRIPTION`, `package.json`,
-  `clients/claude/.claude-plugin/plugin.json` et `NEWS.md` (`npm run versions`) ;
+- que la version concorde dans `r/DESCRIPTION`, `package.json`,
+  `clients/claude/.claude-plugin/plugin.json` et, pour une version stable, en
+  tête de `NEWS.md` (`npm run versions`) ;
 - les vues : tests unitaires du moteur et des outils avec couverture
   (`npm run test:unitaires`, `npm run couverture`), tests de bout en bout dans
   Chromium (`npm run test:vues`) ;
 - le connecteur R : `R CMD check` sans avertissement, tests testthat,
   couverture (covr).
 
-Quand la CI passe sur `main`, le workflow **release** publie une version
-calendaire `AAAA.M.N`, comme marculus (`vAAAA.MM.N`) : année et mois UTC du
-jour de la release, `N` compteur du mois parmi les étiquettes `v*`, qui repart
-à 1 au changement de mois (`2026.11.1`, `2026.11.2`, … `2026.11.10`, puis
-`2026.12.1`).
-
-| Étiquette de la PR | Version |
-| --- | --- |
-| aucune (ou toute autre) | suivante du mois, `2026.11.1` → `2026.11.2` |
-| `version:aucune` | pas de version |
-
-Les étiquettes `version:mineure` et `version:majeure` n'ont plus d'effet. Le
-mois s'écrit sans zéro initial (`2027.1.1`, pas `2027.01.1`) : semver
-(`package.json`, `plugin.json`) l'interdit et R le retire de toute façon
-(`packageVersion()`). Les anciennes versions `0.*` restent ; toute version
-calendaire est plus grande (`2026.11.1` > `0.9.3` pour R comme pour semver).
-
-Il écrit la version dans les quatre fichiers, ajoute à `NEWS.md` le titre des
-PR fusionnées depuis la version précédente, pousse le commit « Version
-AAAA.M.N », pose l'étiquette `vAAAA.M.N` et crée la release GitHub.
-`node outils/version.mjs suivante` affiche la prochaine version. Une version
-écrite à la main dans la PR (`node outils/version.mjs monter`) est publiée
-telle quelle. Les PR sont fusionnées en « squash » : leur titre devient la ligne de
+Les versions suivent la règle de nemeton. Une version publiée est `AAAA.M.N`
+(mois sans zéro, `N` repart à 1 chaque mois). Entre deux versions,
+`r/DESCRIPTION` porte `AAAA.M.N.9000`, `N` étant la dernière publiée ;
+`package.json` et `plugin.json`, qui refusent quatre nombres, portent
+`AAAA.M.N-9000`. Une fusion ne publie rien tant que la version porte 9000. Les
+PR notent leurs changements sous `# nemetonmcp (en cours)` en tête de
 `NEWS.md`.
+
+Entre deux versions le numéro ne change pas, or il entre dans la clé des cartes
+en cache (paquet R et victor) et `claude plugin update` ne voit rien de neuf à
+numéro égal : pour voir un changement, publier une version ou forcer le recalcul.
+Les étiquettes `version:*` des PR sont sans effet.
+La version publiée s'installe avec
+`remotes::install_github("pobsteta/nemetonmcp@*release", subdir = "r")`.
+
+Pour publier :
+
+1. `node outils/version.mjs poser` dans une PR (version stable et entrée de
+   `NEWS.md`), puis la fusionner ;
+2. après la CI verte, **release** pose seul l'étiquette `vAAAA.M.N` et la
+   release GitHub ;
+3. `node outils/version.mjs developper` dans la PR suivante (retour en 9000).
 
 ## Limites connues
 

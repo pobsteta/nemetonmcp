@@ -297,7 +297,8 @@ ni à Keycloak, ne pose aucun secret et ne démarre pas le service.
 
    À changer avant la première installation :
    - `NEMETONMCP_VERSION` : la porter à la **release qui contient les corrections de la
-     mission 125** (la première après 2026.11.14, publiée par le workflow à la fusion).
+     mission 125** (la première après 2026.11.14 ; une version se publie par la PR qui la pose, pas à
+     chaque fusion).
      2026.11.14 n'a ni le journal signalé, ni `url_app` neutralisé, ni l'avertissement ;
    - `LASR_REF` : lasR n'a **aucun tag**, on fige un commit. La valeur livrée a été
      relevée le 2026-11-30 ; pour la renouveler,
