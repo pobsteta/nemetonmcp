@@ -1,3 +1,8 @@
+# nemetonmcp 2026.12.4 (2026-12-29)
+
+- fix(rasters): masques FAST du rangement par méthode, couche d'accessibilité illisible dite, raisons sans chemin, marge métrique (mission 393)
+- fix(rasters): une couche ou des unités en défaut ne font plus perdre les autres cartes ; premier rendu sans manifeste (mission 393)
+
 - fix(rasters): une couche en défaut ne fait plus perdre les autres cartes : elle est listée dans `absentes` avec sa raison ; des unités de gestion illisibles sont signalées (`absentes.unites`) et les cartes sortent sans elles (mission 393)
 - fix(rasters): les masques FAST sont lus dans le rangement par méthode du cœur (`fast/alert_mask_<source>`, et `fordead/<source>`, `reconfort/<source>`), l'ancien restant lu (mission 393)
 - fix(rasters): une couche d'accessibilité illisible est listée dans `absentes` avec sa raison ; aucune raison ne porte de chemin local ; la marge autour des unités reste en mètres quand s2 est coupé (mission 393)
