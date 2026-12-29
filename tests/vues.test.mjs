@@ -774,6 +774,32 @@ await test("Fonds : images en échec, retour au simple dit en une phrase", async
   await ctx.close();
 });
 
+await test("Cartes : fiche et classement suivent l'année, seuls les niveaux d'alerte comptent", async () => {
+  const { ctx, page } = await ouvrir("/rasters/");
+  await page.route("**/rasters/rasters.json", async (r) => {
+    const man = await (await r.fetch()).json();
+    const c = man.couches.find((x) => x.theme === "sante");
+    const ids = Object.keys(c.par_ug);
+    const stats = (parts) => Object.fromEntries(ids.map((i) => [i, { parts, surface_ha: 1 }]));
+    Object.assign(c, { premiere: undefined, serie_ug: undefined, legende: { type: "classes", concernees: [2],
+      classes: [0, 1, 2].map((v) => ({ valeur: v, libelle: "niv" + v, couleur: "#f00" })) },
+      par_ug: stats({ 2: 0.75, 0: 0.25 }),
+      frise: [{ date: "2018", libelle: "2018", image: c.image, par_ug: stats({ 0: 1 }) },
+        { date: "2026", libelle: "2026", image: c.image, par_ug: stats({ 0: 0.05, 1: 0.2, 2: 0.75 }) }] });
+    man.couches = [c];
+    await r.fulfill({ json: man });
+  });
+  await page.reload();
+  await page.locator("#classement button").first().click();
+  assert.match(await page.textContent("#classement .rs__val"), /^75/);
+  assert.match(await page.textContent("#titre-classement"), /2026/);
+  await page.locator("#frise-curseur").fill("0");
+  assert.match(await page.textContent("#classement .rs__val"), /^0/);
+  assert.match(await page.textContent("#titre-classement"), /2018/);
+  assert.match(await page.textContent("#fiche-stats"), /2018.*niv0100/s);
+  await ctx.close();
+});
+
 await navigateur.close();
 serveur.close();
 if (erreurs.length) { echecs++; console.log("Erreurs de console :\n  " + erreurs.join("\n  ")); }

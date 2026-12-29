@@ -793,3 +793,30 @@ test_that("ICD abime ou absent : raison dans absentes, les autres cartes sortent
 test_that("une raison en UTF-8 invalide ne fait pas tout perdre", {
   expect_match(.raison(simpleError("fichier \xff abime")), "abime")
 })
+
+test_that("ICD : la legende dit les classes concernees (alerte ou au-dela), pareil pour RECONFORT", {
+  cc <- .catalogue_rasters(projet_icd(withr::local_tempdir()), "fr")$couches$icd
+  expect_equal(as.integer(cc$legende$concernees), 2:4)
+  expect_match(cc$source, "Sen2Cor")
+  d <- projet_sante(withr::local_tempdir(), "fordead", "fast_alert_mask", "reconfort")
+  cl <- .catalogue_rasters(d, "fr")$couches$reconfort_classes$legende
+  expect_equal(as.integer(cl$concernees), 2:3)
+})
+
+test_that("ICD : une annee abimee en son milieu est dite illisible", {
+  d <- projet_icd(withr::local_tempdir())
+  f <- file.path(d, "cache", "layers", "icd", "sen2cor", "zone_7", "annuel", "2024.tif")
+  r <- terra::rast(nrows = 400, ncols = 400, xmin = 0, xmax = 4000, ymin = 0, ymax = 4000, crs = "EPSG:2154")
+  terra::values(r) <- rep(0:4, length.out = 160000)
+  names(r) <- "niveau"
+  terra::writeRaster(r, f, overwrite = TRUE)
+  octets <- readBin(f, "raw", file.size(f))
+  milieu <- seq(round(length(octets) * 0.4), round(length(octets) * 0.6))
+  octets[milieu] <- as.raw(0xff)
+  writeBin(octets, f)
+  # Le defaut vise : la lecture avertit, sans erreur.
+  expect_warning(terra::global(terra::rast(f), "max", na.rm = TRUE))
+  cc <- .catalogue_rasters(d, "fr")$couches$icd
+  expect_equal(cc$dates_frise, "2025")
+  expect_match(cc$note, "illisibles : 2024")
+})

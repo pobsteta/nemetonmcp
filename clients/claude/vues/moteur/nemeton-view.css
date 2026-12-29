@@ -899,3 +899,4 @@ h1, h2, h3 { font-family: var(--nv-police-titre); font-weight: 600; text-wrap: b
 /* Sur des images : contours cernés de clair, contexte vectoriel retiré. */
 .nv-fond-externe .leaflet-overlay-pane path { filter: drop-shadow(0 0 1px #fff) drop-shadow(0 0 1px #fff); }
 .nv-fond-externe .leaflet-contexte-pane { display: none; }
+.nv-carte .leaflet-control-attribution a { color: var(--nv-action-encre); }

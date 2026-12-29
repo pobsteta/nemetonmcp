@@ -116,7 +116,7 @@
 .RASTER_MAX_PX <- 1600L
 # Format des entrees du manifeste : a augmenter quand il change, pour que le
 # cache des couches (cle `cle`) ne resserve pas d'anciennes entrees.
-.FORMAT_RASTERS <- 6L
+.FORMAT_RASTERS <- 7L
 # Contexte hors des unites de gestion : les rasters de suivi couvrent toute
 # la zone de suivi (bien plus large que la foret). Les pixels au-dela des UG
 # (plus une marge, pour garder les pixels de bordure) sont peints en gris
@@ -166,11 +166,12 @@
 
 # Legende a classes ; `transparentes` : valeurs non peintes (sain, hors foret),
 # gardees dans la legende sans couleur pour que la vue les explique.
-.legende_classes <- function(valeurs, libelles, couleurs, transparentes = numeric()) {
+.legende_classes <- function(valeurs, libelles, couleurs, transparentes = numeric(), concernees = NULL) {
+  c(if (!is.null(concernees)) list(concernees = I(concernees)),
   list(type = "classes", classes = lapply(seq_along(valeurs), function(i) {
     list(valeur = valeurs[i], libelle = libelles[i],
          couleur = if (valeurs[i] %in% transparentes) NULL else couleurs[i])
-  }))
+  })))
 }
 
 .legende_continue <- function(min, max, palette, inverser = FALSE, format = "nombre", unite = NULL) {
@@ -482,7 +483,7 @@
       if (is.na(f) || !nzchar(f %||% "")) next
       annee <- regmatches(m$path, regexpr("(19|20)[0-9]{2}(?=[^0-9]*\\.tif$)", m$path, perl = TRUE))
       leg <- if (isTRUE(m$categorical)) {
-        .legende_classes(1:3, tx$rec_cl, .COULEURS_RECONFORT)
+        .legende_classes(1:3, tx$rec_cl, .COULEURS_RECONFORT, concernees = 2:3)
       } else {
         .legende_continue(m$vmin, m$vmax, if (is.na(m$palette)) "viridis" else m$palette,
                           inverser = isTRUE(m$reverse))
@@ -617,7 +618,9 @@
     r
   }
   essais <- lapply(stats::setNames(annees, annees), function(an) {
-    tryCatch({ r <- lire_an(an); terra::global(r, "max", na.rm = TRUE); r }, error = function(e) e)
+    # Un bloc abime au milieu du fichier ne fait qu'avertir : annee illisible.
+    tryCatch({ r <- lire_an(an); terra::values(r, mat = FALSE); r }, error = function(e) e,
+             warning = function(w) simpleError(conditionMessage(w)))
   })
   mauvaises <- vapply(essais, inherits, logical(1), "error")
   if (length(annees) && all(mauvaises)) stop(essais[[length(essais)]])
@@ -632,7 +635,8 @@
   couche <- list(id = "icd", theme = "sante", libelle = tx$icd,
                  source = "ICD (nemeton, Sentinel-2)", date = NULL,
                  lire = function() essais[[bonnes[length(bonnes)]]],
-                 legende = .legende_classes(0:4, tx$icd_niv, .COULEURS_ICD),
+                 # Concernee : en alerte (niveau 2, seuil -2 du coeur) ou au-dela.
+                 legende = .legende_classes(0:4, tx$icd_niv, .COULEURS_ICD, concernees = 2:4),
                  sources = c(fichiers, file.path(zdir, c("app_icd.json", "meta.json"))),
                  frise = function(an) {
                    if (!an %in% bonnes) .abort("Annee {an} absente de l'ICD.", "nemetonmcp_couche_absente")
@@ -641,6 +645,11 @@
                  dates_frise = bonnes, libelle_date = libelle_an, frise_titre = tx$annee,
                  note = if (length(notes)) paste(notes, collapse = " "))
   src <- .source_du_chemin(d$dossier, file.path(chemin, "cache", "layers"))
+  # La source des images est ecrite a cote de l'ICD.
+  lue <- src %||% lire_json(file.path(zdir, "meta.json"))$source_s2
+  if (is.character(lue) && length(lue) == 1L && lue %in% names(.NOMS_SOURCES_S2)) {
+    couche$source <- paste0("ICD (nemeton, Sentinel-2 \u00b7 ", .NOMS_SOURCES_S2[[lue]], ")")
+  }
   .avec_source(couche, src, d$declaree, !is.null(src) && !is.null(d$declaree) && src != d$declaree, disp, tx)
 }
 
@@ -1021,7 +1030,8 @@ vue_rasters <- function(projet, couche = NULL, date = NULL, langue = "fr",
         rd <- tryCatch(rendre(cc$frise(d), cc$legende, f), error = function(e) NULL)
         if (is.null(rd)) return(NULL)
         images <<- c(images, f)
-        c(list(date = d, image = paste0("rasters/", basename(f))),
+        c(if (is.null(cc$premiere)) list(par_ug = avec_ugs(.stats_ug(cc$frise(d), cc$legende, lire_ugs()))),
+          list(date = d, image = paste0("rasters/", basename(f))),
           if (!is.null(cc$libelle_date)) list(libelle = cc$libelle_date(d)))
       })
       extra$frise <- Filter(Negate(is.null), frise)
