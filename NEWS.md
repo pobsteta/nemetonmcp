@@ -1,3 +1,9 @@
+# nemetonmcp (en cours)
+
+- feat(vues): sur le PC, choix du fond de carte (simple, OpenStreetMap, OpenTopoMap, photo aérienne et Plan IGN) et transparence des parcelles ; rien ne change sur claude.ai (mission 405)
+- feat(rasters): carte de l'ICD, une image par année, l'année provisoire et les avertissements de l'application (mission 405)
+- fix(rasters): raisons des couches absentes affichées dans la page des cartes ; un message en UTF-8 invalide ne fait plus tout perdre (mission 405, restes de la 393)
+
 # nemetonmcp 2026.12.4 (2026-12-29)
 
 - fix(rasters): masques FAST du rangement par méthode, couche d'accessibilité illisible dite, raisons sans chemin, marge métrique (mission 393)

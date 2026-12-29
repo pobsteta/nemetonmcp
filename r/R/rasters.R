@@ -341,7 +341,7 @@
   expr
 }
 
-# Rasters FORDEAD, FAST et RECONFORT d'un projet : zone de suivi tiree de
+# Rasters FORDEAD, FAST, RECONFORT et ICD d'un projet : zone de suivi tiree de
 # metadata.json (`monitoring_zone_id`), comme dans l'application.
 .zone_suivi <- function(chemin, disposition = .disposition_sante(chemin)) {
   meta <- tryCatch(jsonlite::read_json(file.path(chemin, "metadata.json")), error = function(e) list())
@@ -889,7 +889,7 @@
 #'
 #' Renders the rasters nemetonshiny cached in a project as georeferenced PNG
 #' images (Web Mercator, with their WGS84 bounds for `L.imageOverlay`):
-#' FORDEAD, FAST and RECONFORT (forest health), harvesting accessibility, and
+#' FORDEAD, FAST, RECONFORT and ICD (forest health), harvesting accessibility, and
 #' the regeneration climate map. Nothing is recomputed.
 #'
 #' @param projet Project id or name.
