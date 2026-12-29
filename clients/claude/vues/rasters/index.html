@@ -138,7 +138,7 @@
       <div class="rs__frise" id="frise" hidden>
         <button class="nv-bouton" type="button" id="btn-lecture" data-t="lire">Lire</button>
         <input type="range" id="frise-curseur" min="0" max="0" step="1" aria-describedby="frise-date">
-        <div class="rs__frise-date"><span data-t="detecte_avant">Détecté jusqu'au</span> <strong id="frise-date"></strong></div>
+        <div class="rs__frise-date"><span id="frise-titre">Détecté jusqu'au</span> <strong id="frise-date"></strong></div>
       </div>
     </section>
 
@@ -297,9 +297,9 @@
     });
     $("couches").innerHTML = html.join("");
     $("aucune-couche").hidden = cs.length + vs.length > 0;
-    var groupes = { sante: ["fordead", "fast", "reconfort"], accessibilite: ["accessibilite"], regeneration: ["regeneration"] }[theme] || [];
+    var groupes = { sante: ["fordead", "fast", "reconfort", "icd"], accessibilite: ["accessibilite", "acc_skidder", "acc_porteur", "acc_camion_dfci", "acc_classes_debardage"], regeneration: ["regeneration"] }[theme] || [];
     var abs = man.absentes || {};
-    $("absentes").innerHTML = groupes.filter(function (g) { return abs[g]; }).map(function (g) {
+    $("absentes").innerHTML = groupes.concat("unites").filter(function (g) { return abs[g]; }).map(function (g) {
       return "<p class='rs__absente'>" + E(NV.t("a_produire", { texte: abs[g] })) + "</p>";
     }).join("");
   }
@@ -347,7 +347,8 @@
     if ($("frise").hidden) return;
     $("frise-curseur").max = String(f.length - 1);
     $("frise-curseur").value = String(indexFrise);
-    $("frise-date").textContent = dateLisible(f[indexFrise].date);
+    $("frise-date").textContent = f[indexFrise].libelle || dateLisible(f[indexFrise].date);
+    $("frise-titre").textContent = coucheCourante().frise_titre || NV.t("detecte_avant");
     $("btn-lecture").textContent = NV.t(lecture ? "pause" : "lire");
   }
   function allerA(i) {
@@ -405,7 +406,7 @@
           E(NV.t("contexte_gris", { m: NV.nombre(man.contexte.marge_m || 0, 0) })) + "</span></div>";
       }
       $("titre-carte").textContent = c.libelle + (c.date ? " · " + dateLisible(c.date) : "");
-      $("source-carte").textContent = c.source || ""; $("source-carte").hidden = !c.source;
+      $("source-carte").textContent = [c.source, c.note].filter(Boolean).join(" · "); $("source-carte").hidden = !c.source;
     } else if (v) {
       var d = domaineUG(v.id);
       h = "<div class='nv-degrade' style='background:linear-gradient(90deg," + degrade(RAMPE_UG) + ")'></div>" +

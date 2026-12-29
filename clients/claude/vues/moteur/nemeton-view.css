@@ -883,3 +883,19 @@ h1, h2, h3 { font-family: var(--nv-police-titre); font-weight: 600; text-wrap: b
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
 }
+
+/* ------------------------------------------------- fonds de carte (PC) */
+
+.nv-fond {
+  display: flex; flex-direction: column; gap: 4px; max-width: 230px; padding: 6px 8px;
+  background: var(--nv-surface, #fff); color: var(--nv-encre, #222);
+  border: 1px solid var(--nv-surface-2, #ddd); border-radius: 6px; font-size: 12px;
+}
+.nv-fond label { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.nv-fond select { font: inherit; color: inherit; background: inherit; }
+.nv-fond input { width: 110px; }
+.nv-fond__message { margin: 0; }
+.nv-fond__message:empty { display: none; }
+/* Sur des images : contours cernés de clair et de sombre, contexte vectoriel retiré. */
+.nv-fond-externe .leaflet-overlay-pane path { filter: drop-shadow(0 0 1px #fff) drop-shadow(0 0 1px #000); }
+.nv-fond-externe .leaflet-contexte-pane { display: none; }

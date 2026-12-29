@@ -26,6 +26,12 @@
     acc_camion_dfci = "D\u00e9fendabilit\u00e9 DFCI (camion)",
     acc_classes_debardage = "Classes de distance de d\u00e9bardage",
     climat = "Climat %s \u00b7 \u0394T\u00b0max \u00d7 \u0394pr\u00e9cipitations",
+    icd = "ICD \u00b7 indice de d\u00e9coloration", annee = "Ann\u00e9e", provisoire = "provisoire",
+    icd_niv = c("0 \u00b7 normal", "1 \u00b7 surveillance", "2 \u00b7 alerte", "3 \u00b7 alerte forte",
+                "4 \u00b7 alerte r\u00e9p\u00e9t\u00e9e"),
+    icd_poids = "Poids modifi\u00e9s depuis ce calcul : la carte est celle du dernier calcul, relancez le calcul de l'ICD.",
+    icd_coupes = "Coupes rases non retir\u00e9es : aucune couche SUFOSAT n'a servi \u00e0 ce calcul.",
+    icd_illisibles = "Ann\u00e9es illisibles : %s.",
     sev = c("sain", "faible", "moyenne", "forte", "sol nu (coupe rase)"),
     fast_cl = c("faible (moins fiable)", "moyenne (moins fiable)", "forte", "tr\u00e8s forte"),
     rec_cl = c("sain", "d\u00e9p\u00e9rissant", "tr\u00e8s d\u00e9p\u00e9rissant"),
@@ -38,6 +44,7 @@
             hors_foret = "Hors for\u00eat"),
     absente = list(
       fordead = "Lancer FORDEAD dans nemetonshiny (Suivi sanitaire).",
+      icd = "Calculer l'ICD dans nemetonshiny (Suivi sanitaire).",
       fast = "Calculer une alerte FAST dans nemetonshiny (Suivi sanitaire).",
       reconfort = "Lancer RECONFORT dans nemetonshiny (Suivi sanitaire).",
       accessibilite = "Lancer l'analyse dans nemetonshiny (Accessibilit\u00e9).",
@@ -59,6 +66,12 @@
     acc_camion_dfci = "DFCI defendability (truck)",
     acc_classes_debardage = "Skidding distance classes",
     climat = "%s climate \u00b7 \u0394T\u00b0max \u00d7 \u0394precipitation",
+    icd = "ICD \u00b7 discolouration index", annee = "Year", provisoire = "provisional",
+    icd_niv = c("0 \u00b7 normal", "1 \u00b7 watch", "2 \u00b7 alert", "3 \u00b7 strong alert",
+                "4 \u00b7 repeated alert"),
+    icd_poids = "Weights changed since this computation: the map is that of the last run, run the ICD again.",
+    icd_coupes = "Clear-cuts not removed: no SUFOSAT layer was used for this computation.",
+    icd_illisibles = "Unreadable years: %s.",
     sev = c("healthy", "low", "medium", "high", "bare soil (clear-cut)"),
     fast_cl = c("low (less reliable)", "medium (less reliable)", "high", "very high"),
     rec_cl = c("healthy", "declining", "severely declining"),
@@ -71,6 +84,7 @@
             hors_foret = "Outside forest"),
     absente = list(
       fordead = "Run FORDEAD in nemetonshiny (Health monitoring).",
+      icd = "Compute the ICD in nemetonshiny (Health monitoring).",
       fast = "Compute a FAST alert in nemetonshiny (Health monitoring).",
       reconfort = "Run RECONFORT in nemetonshiny (Health monitoring).",
       accessibilite = "Run the analysis in nemetonshiny (Accessibility).",
@@ -167,8 +181,8 @@
 # Dossiers du suivi sanitaire dans `cache/layers` : l'ancien nom de chaque
 # methode, et la source sur laquelle elle est calee quand le projet n'en
 # donne pas (nemeton, s2_source_resoudre()).
-.DOSSIERS_SANTE <- c(fordead = "fordead", fast = "fast_alert_mask", reconfort = "reconfort")
-.SOURCE_DEFAUT_SANTE <- c(fordead = "sen2cor", fast = "sen2cor", reconfort = "theia")
+.DOSSIERS_SANTE <- c(fordead = "fordead", fast = "fast_alert_mask", reconfort = "reconfort", icd = "icd")
+.SOURCE_DEFAUT_SANTE <- c(fordead = "sen2cor", fast = "sen2cor", reconfort = "theia", icd = "sen2cor")
 .SOURCES_S2 <- c("sen2cor", "theia")
 
 # Rangement par methode du coeur : `<methode>/<source>` (FAST :
@@ -485,6 +499,13 @@
   }
   if (!n_rec) absentes$reconfort <- tx$absente$reconfort
 
+  icd <- tryCatch(.couche_icd(chemin, zone, disp, src_projet, tx), error = function(e) e)
+  if (inherits(icd, "error")) {
+    absentes$icd <- paste0(tx$icd, " : ", .raison(icd))
+  } else if (is.null(icd)) {
+    absentes$icd <- tx$absente$icd
+  } else ajouter(icd)
+
   # Accessibilite : rasters categoriels a niveaux (terra), une couche par
   # moteur, plus les classes de distance de debardage.
   acc <- file.path(chemin, "cache", "accessibility")
@@ -494,7 +515,7 @@
     f <- file.path(acc, paste0(id, ".tif"))
     if (!file.exists(f)) next
     # La legende lit les valeurs : un fichier abime echoue ici, pas au rendu.
-    leg <- tryCatch(.legende_niveaux(terra::rast(f), tx), error = function(e) e)
+    leg <- tryCatch({ r <- terra::rast(f); .legende_niveaux(r, tx) }, error = function(e) e)
     if (inherits(leg, "error")) {
       absentes[[id]] <- paste0(tx[[id]], " : ", .raison(leg))
       illisibles <- illisibles + 1L
@@ -544,7 +565,83 @@
 # ligne) : de chaque chemin, seul le nom du fichier reste.
 .raison <- function(e) {
   gsub("(?<![[:alnum:]_.])(?:~|[A-Za-z]:)?[/\\\\](?:(?:(?!\\.[A-Za-z0-9]{1,8}[ ,;)])[^/\\\\'\"\n:])+[/\\\\])*", "",
-       conditionMessage(e), perl = TRUE)
+       iconv(conditionMessage(e), "UTF-8", "UTF-8", sub = "?"), perl = TRUE)
+}
+
+# ICD (indice de decoloration) : lu comme l'application (dossier `annuel` de la
+# zone, lecteur du coeur, memes couleurs et libelles), une image par annee.
+.COULEURS_ICD <- c("#ffffb2", "#fecc5c", "#fd8d3c", "#e31a1c", "#800026")
+
+# Les poids du projet different-ils de ceux du dernier calcul ? Meme regle que
+# l'application ; sans temoin ou sans poids lisibles : non.
+.icd_poids_obsoletes <- function(temoin, metadata) {
+  if (is.null(temoin$poids)) return(FALSE)
+  def <- nemeton::icd_poids_defaut()
+  idx <- setdiff(names(def), c("essence", "mois_debut", "mois_fin"))
+  poids <- def[, c("essence", idx), drop = FALSE]
+  cfg <- metadata$icd_poids$poids
+  for (i in seq_len(nrow(poids))) for (k in idx) {
+    v <- suppressWarnings(as.numeric(cfg[[poids$essence[i]]][[k]] %||% NA))
+    if (length(v) == 1L && is.finite(v) && v >= 0) poids[i, k] <- v
+  }
+  valide <- tryCatch(suppressMessages(nemeton::icd_poids_valider(poids)), error = function(e) NULL)
+  if (is.null(valide)) return(FALSE)
+  for (i in seq_len(nrow(valide))) {
+    ligne <- temoin$poids[[as.character(valide$essence[i])]]
+    if (is.null(ligne)) return(TRUE)
+    for (k in idx) {
+      a <- suppressWarnings(as.numeric(ligne[[k]] %||% NA))
+      if (length(a) != 1L || is.na(a) || abs(a - valide[i, k]) > 1e-6) return(TRUE)
+    }
+  }
+  FALSE
+}
+
+# Couche ICD du catalogue, NULL sans resultat ; erreur si aucune annee ne se lit.
+.couche_icd <- function(chemin, zone, disp, src_projet, tx) {
+  if (is.na(zone)) return(NULL)
+  annuel <- function(d) file.path(d, paste0("zone_", zone), "annuel")
+  d <- .dossier_sante(chemin, "icd", disp, src_projet,
+                      present = function(x) length(list.files(annuel(x), "^[0-9]{4}\\.tif$")) > 0L)
+  fichiers <- list.files(annuel(d$dossier), "^[0-9]{4}\\.tif$", full.names = TRUE)
+  if (!length(fichiers)) return(NULL)
+  lire_json <- function(f) tryCatch(suppressWarnings(jsonlite::read_json(f)), error = function(e) NULL)
+  zdir <- file.path(d$dossier, paste0("zone_", zone))
+  temoin <- lire_json(file.path(zdir, "app_icd.json"))
+  annees <- sub("\\.tif$", "", basename(fichiers))
+  if (length(temoin$annees)) annees <- intersect(annees, as.character(unlist(temoin$annees)))
+  annees <- sort(annees)
+  lire_an <- function(an) {
+    r <- .avec_disposition(disp, nemeton::read_icd_raster(zone, as.integer(an), d$dossier, layer = "niveau"))
+    if (is.null(r)) .abort("Niveaux de l'ICD absents pour {an}.", "nemetonmcp_icd_incomplet")
+    r
+  }
+  essais <- lapply(stats::setNames(annees, annees), function(an) {
+    tryCatch({ r <- lire_an(an); terra::global(r, "max", na.rm = TRUE); r }, error = function(e) e)
+  })
+  mauvaises <- vapply(essais, inherits, logical(1), "error")
+  if (length(annees) && all(mauvaises)) stop(essais[[length(essais)]])
+  bonnes <- annees[!mauvaises]
+  if (!length(bonnes)) return(NULL)
+  provisoire <- as.character(temoin$annee_provisoire %||% lire_json(file.path(zdir, "meta.json"))$annee_provisoire)
+  libelle_an <- function(an) if (an %in% provisoire) paste0(an, " (", tx$provisoire, ")") else an
+  notes <- c(
+    if (.icd_poids_obsoletes(temoin, lire_json(file.path(chemin, "metadata.json")))) tx$icd_poids,
+    if (isFALSE(temoin$coupes_retirees)) tx$icd_coupes,
+    if (any(mauvaises)) sprintf(tx$icd_illisibles, paste(annees[mauvaises], collapse = ", ")))
+  couche <- list(id = "icd", theme = "sante", libelle = tx$icd,
+                 source = "ICD (nemeton, Sentinel-2)", date = NULL,
+                 lire = function() essais[[bonnes[length(bonnes)]]],
+                 legende = .legende_classes(0:4, tx$icd_niv, .COULEURS_ICD),
+                 sources = c(fichiers, file.path(zdir, c("app_icd.json", "meta.json"))),
+                 frise = function(an) {
+                   if (!an %in% bonnes) .abort("Annee {an} absente de l'ICD.", "nemetonmcp_couche_absente")
+                   essais[[an]]
+                 },
+                 dates_frise = bonnes, libelle_date = libelle_an, frise_titre = tx$annee,
+                 note = if (length(notes)) paste(notes, collapse = " "))
+  src <- .source_du_chemin(d$dossier, file.path(chemin, "cache", "layers"))
+  .avec_source(couche, src, d$declaree, !is.null(src) && !is.null(d$declaree) && src != d$declaree, disp, tx)
 }
 
 # Legende d'un raster categoriel a niveaux (accessibilite) : libelles connus
@@ -783,6 +880,7 @@
   } else list()
   c(list(id = cc$id, theme = cc$theme, libelle = cc$libelle, source = cc$source,
          date = cc$date, source_s2 = cc$source_s2), repli,
+    Filter(Negate(is.null), list(note = cc$note, frise_titre = cc$frise_titre)),
     list(legende = cc$legende, image = image,
          emprise = rendu$emprise, largeur = rendu$largeur, hauteur = rendu$hauteur), extra)
 }
@@ -861,7 +959,7 @@ vue_rasters <- function(projet, couche = NULL, date = NULL, langue = "fr",
 .cle_couche <- function(cc, cle_ug, max_px, langue) {
   paste(.FORMAT_RASTERS, .cle_fichiers(cc$sources), cle_ug, max_px, langue,
         cc$source_s2 %||% "", if (isTRUE(cc$source_s2_repli)) "repli" else "",
-        cc$source_s2_libelle %||% "",
+        cc$source_s2_libelle %||% "", cc$note %||% "",
         as.character(utils::packageVersion("nemetonmcp")), sep = "|")
 }
 
@@ -917,16 +1015,17 @@ vue_rasters <- function(projet, couche = NULL, date = NULL, langue = "fr",
     images <<- c(images, fichier)
     extra <- list(par_ug = avec_ugs(.stats_ug(r, cc$legende, lire_ugs())))
     if (!is.null(cc$frise)) {
-      dates <- .dates_frise(range(terra::values(cc$premiere, mat = FALSE), na.rm = TRUE))
+      dates <- cc$dates_frise %||% .dates_frise(range(terra::values(cc$premiere, mat = FALSE), na.rm = TRUE))
       frise <- lapply(dates, function(d) {
         f <- file.path(dossier_img, paste0(cc$id, "_", gsub("-", "", d), ".png"))
         rd <- tryCatch(rendre(cc$frise(d), cc$legende, f), error = function(e) NULL)
         if (is.null(rd)) return(NULL)
         images <<- c(images, f)
-        list(date = d, image = paste0("rasters/", basename(f)))
+        c(list(date = d, image = paste0("rasters/", basename(f))),
+          if (!is.null(cc$libelle_date)) list(libelle = cc$libelle_date(d)))
       })
       extra$frise <- Filter(Negate(is.null), frise)
-      extra$serie_ug <- list(dates = dates, surfaces_ha = avec_ugs(.serie_frise_ug(r, cc$premiere, dates, lire_ugs())))
+      if (!is.null(cc$premiere)) extra$serie_ug <- list(dates = dates, surfaces_ha = avec_ugs(.serie_frise_ug(r, cc$premiere, dates, lire_ugs())))
     }
     # Sans cle, une entree rendue sans ses unites sera refaite au prochain appel.
     if (is.null(raison_ugs)) extra$cle <- cle

@@ -159,7 +159,7 @@ test_that(".catalogue_rasters liste FAST et accessibilite, signale le reste", {
   cat_r <- .catalogue_rasters(d, "fr")
   expect_setequal(names(cat_r$couches), c("fast_ndvi_count", "acc_skidder"))
   expect_equal(cat_r$zone, 7L)
-  expect_setequal(names(cat_r$absentes), c("fordead", "reconfort", "regeneration"))
+  expect_setequal(names(cat_r$absentes), c("fordead", "reconfort", "icd", "regeneration"))
   expect_equal(cat_r$couches$fast_ndvi_count$theme, "sante")
   expect_equal(cat_r$couches$acc_skidder$theme, "accessibilite")
   expect_s4_class(cat_r$couches$acc_skidder$lire(), "SpatRaster")
@@ -210,7 +210,7 @@ test_that("projet migre, Sen2Cor : les trois methodes sont lues dans <dossier>_s
   expect_equal(.disposition_sante(d), "par_source")
   cat_r <- .catalogue_rasters(d, "fr")
   expect_true(all(c("fordead_severite", "fast_ndvi_count", "reconfort_classes") %in% names(cat_r$couches)))
-  expect_setequal(names(cat_r$absentes), c("accessibilite", "regeneration"))
+  expect_setequal(names(cat_r$absentes), c("accessibilite", "regeneration", "icd"))
   for (id in c("fordead_severite", "fast_ndvi_count", "reconfort_classes", "reconfort_score")) {
     expect_equal(cat_r$couches[[id]]$source_s2, "sen2cor", info = id)
     expect_true(all(grepl("_sen2cor/", cat_r$couches[[id]]$sources)), info = id)
@@ -731,4 +731,65 @@ test_that(".masque_ugs : marge en metres, meme avec s2 coupe", {
   hectares <- sum(dedans) * (10 * cos(47 * pi / 180))^2 / 1e4
   expect_gt(hectares, 13)
   expect_lt(hectares, 17)
+})
+
+# ---- ICD (mission 405) ----
+projet_icd <- function(d, dossier = "icd/sen2cor", temoin = list(annees = 2024:2025, annee_provisoire = 2025L),
+                       abimees = character()) {
+  lay <- file.path(d, "cache", "layers")
+  z <- file.path(lay, dossier, "zone_7")
+  dir.create(file.path(z, "annuel"), recursive = TRUE)
+  for (an in c("2024", "2025")) {
+    f <- file.path(z, "annuel", paste0(an, ".tif"))
+    r <- raster_lambert(rep(0:4, length.out = 600))
+    names(r) <- "niveau"
+    if (an %in% abimees) writeLines("pas un tif", f) else terra::writeRaster(r, f)
+  }
+  if (!is.null(temoin)) jsonlite::write_json(temoin, file.path(z, "app_icd.json"), auto_unbox = TRUE)
+  jsonlite::write_json(list(monitoring_zone_id = 7, source_s2 = "sen2cor"),
+                       file.path(d, "metadata.json"), auto_unbox = TRUE)
+  writeLines("{}", file.path(lay, ".migration_source_s2.json"))
+  d
+}
+
+test_that("ICD : niveaux 0 a 4 de l'application, une image par annee, provisoire dite", {
+  for (dossier in c("icd/sen2cor", "icd_sen2cor")) {
+    cc <- .catalogue_rasters(projet_icd(withr::local_tempdir(), dossier), "fr")$couches$icd
+    expect_equal(cc$theme, "sante")
+    expect_equal(cc$dates_frise, c("2024", "2025"))
+    expect_equal(cc$libelle_date("2025"), "2025 (provisoire)")
+    expect_equal(cc$libelle_date("2024"), "2024")
+    expect_equal(cc$source_s2, "sen2cor")
+    expect_equal(vapply(cc$legende$classes, function(k) k$couleur, ""),
+                 c("#ffffb2", "#fecc5c", "#fd8d3c", "#e31a1c", "#800026"))
+    expect_equal(cc$legende$classes[[5]]$libelle, "4 \u00b7 alerte r\u00e9p\u00e9t\u00e9e")
+    expect_equal(as.vector(terra::values(cc$frise("2024")))[1:5], 0:4)
+    expect_null(cc$note)
+  }
+})
+
+test_that("ICD : avertissements des poids modifies et des coupes non retirees", {
+  d <- projet_icd(withr::local_tempdir(), temoin = list(annees = 2024:2025, coupes_retirees = FALSE,
+                                                        poids = list(chene = list(NDVI = 1))))
+  note <- .catalogue_rasters(d, "fr")$couches$icd$note
+  expect_match(note, "Poids modifi")
+  expect_match(note, "Coupes rases non retir")
+})
+
+test_that("ICD abime ou absent : raison dans absentes, les autres cartes sortent", {
+  une <- .catalogue_rasters(projet_icd(withr::local_tempdir(), abimees = "2024"), "fr")$couches$icd
+  expect_equal(une$dates_frise, "2025")
+  expect_match(une$note, "illisibles : 2024")
+  d <- projet_sante(withr::local_tempdir(), "fordead_sen2cor", "fast_alert_mask_sen2cor", "reconfort_sen2cor",
+                    metadata = list(monitoring_zone_id = 7, source_s2 = "sen2cor"), marqueur = TRUE)
+  expect_match(.catalogue_rasters(d, "fr")$absentes$icd, "Calculer l'ICD")
+  projet_icd_abime <- projet_icd(withr::local_tempdir(), abimees = c("2024", "2025"))
+  cat_r <- .catalogue_rasters(projet_icd_abime, "fr")
+  expect_null(cat_r$couches$icd)
+  expect_match(cat_r$absentes$icd, "ICD")
+  expect_false(grepl(projet_icd_abime, cat_r$absentes$icd, fixed = TRUE))
+})
+
+test_that("une raison en UTF-8 invalide ne fait pas tout perdre", {
+  expect_match(.raison(simpleError("fichier \xff abime")), "abime")
 })

@@ -708,6 +708,72 @@ await test("Rasters : sombre, EN, téléphone 400 px", async () => {
   await ctx.close();
 });
 
+/* ------------------------------------------------------------ fonds (PC) */
+const TUILE = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mN88B8AAsUB4ZtvXtIAAAAASUVORK5CYII=", "base64");
+const EXTERNES = /openstreetmap\.org|opentopomap\.org|data\.geopf\.fr/;
+/** Ouvre une vue comme victor la sert (signal des fonds), tuiles simulées. */
+async function ouvrirPC(chemin, tuile, signal = true) {
+  const ctx = await navigateur.newContext({ viewport: { width: 1360, height: 860 } });
+  const page = await ctx.newPage();
+  const demandes = [];
+  page.on("pageerror", (e) => erreurs.push(`${chemin}: ${e.message}`));
+  await page.route("https://cdnjs.cloudflare.com/**", (r) => r.fulfill({ path: leafletJs, contentType: "text/javascript" }));
+  await page.route("https://fonts.**", (r) => r.abort());
+  await page.route(EXTERNES, (r) => { demandes.push(r.request().url()); return tuile(r); });
+  if (signal) await page.route(base + chemin, async (r) => {
+    const rep = await r.fetch();
+    await r.fulfill({ response: rep, body: '<meta charset="utf-8"><meta name="nemeton-fonds-externes" content="oui">' + await rep.text() });
+  });
+  await page.goto(base + chemin);
+  await page.waitForSelector("#carte path.leaflet-interactive");
+  return { ctx, page, demandes };
+}
+const servie = (r) => r.fulfill({ body: TUILE, contentType: "image/png" });
+const remplissages = (page) => page.$$eval("#carte .leaflet-overlay-pane path", (p) => p.map((x) => x.getAttribute("fill-opacity")));
+
+for (const vue of ["/atlas/", "/plan/", "/rasters/"]) {
+  await test(`Fonds ${vue} : absents sans le signal, sans aucune requête`, async () => {
+    const { ctx, page, demandes } = await ouvrirPC(vue, servie, false);
+    assert.equal(await page.locator(".nv-fond").count(), 0);
+    assert.deepEqual(demandes, []);
+    await ctx.close();
+  });
+  await test(`Fonds ${vue} : choix, attribution, transparence, choix gardé`, async () => {
+    const { ctx, page, demandes } = await ouvrirPC(vue, servie);
+    const avant = await remplissages(page);
+    assert.deepEqual(demandes, []);
+    await page.selectOption(".nv-fond__liste", "photo");
+    await page.waitForSelector("#carte img.leaflet-tile-loaded");
+    assert.match(demandes[0], /ORTHOIMAGERY\.ORTHOPHOTOS/);
+    assert.match(await page.textContent(".leaflet-control-attribution"), /IGN, Licence Ouverte 2\.0/);
+    await page.locator(".nv-fond input").fill("0.2");
+    const apres = await remplissages(page);
+    if (vue === "/rasters/") {
+      // Les images des cartes ont déjà leur curseur « Opacité », dans la vue.
+      await page.locator("#opacite").fill("0.3");
+      assert.equal(await page.$eval("#carte img.leaflet-image-layer", (i) => i.style.opacity), "0.3");
+    } else {
+      assert.ok(apres.some((v, i) => Number(v) < Number(avant[i])), "remplissage atténué");
+    }
+    await page.reload();
+    await page.waitForSelector("#carte img.leaflet-tile-loaded");
+    assert.equal(await page.inputValue(".nv-fond__liste"), "photo");
+    await page.selectOption(".nv-fond__liste", "simple");
+    assert.equal(await page.locator("#carte img.leaflet-tile").count(), 0);
+    if (vue !== "/rasters/") assert.deepEqual(await remplissages(page), avant);
+    await ctx.close();
+  });
+}
+
+await test("Fonds : images en échec, retour au simple dit en une phrase", async () => {
+  const { ctx, page } = await ouvrirPC("/atlas/", (r) => r.abort());
+  await page.selectOption(".nv-fond__liste", "osm");
+  await page.waitForFunction(() => document.querySelector(".nv-fond__message").textContent !== "");
+  assert.equal(await page.inputValue(".nv-fond__liste"), "simple");
+  assert.equal(await page.locator("#carte img.leaflet-tile").count(), 0);
+  await ctx.close();
+});
+
 await navigateur.close();
 serveur.close();
 if (erreurs.length) { echecs++; console.log("Erreurs de console :\n  " + erreurs.join("\n  ")); }

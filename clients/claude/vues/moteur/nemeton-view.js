@@ -6,7 +6,10 @@
  * Chaque vue n'apporte que sa page et ses données GeoJSON.
  *
  * Dépend de Leaflet 1.9.4 (global `L`, chargé depuis cdnjs avant ce fichier).
- * Aucune tuile externe : le fond est vectoriel (commune, sections, contexte).
+ * Fond vectoriel (commune, sections, contexte) par défaut. Des fonds en tuiles
+ * sont proposés seulement si la page porte le signal de victor (PC) :
+ * <meta name="nemeton-fonds-externes" content="oui">. Sur claude.ai, aucune
+ * tuile n'est demandée.
  */
 (function (global) {
   "use strict";
@@ -222,18 +225,166 @@
    * manquantes (fillColor: "url(#nv-hachures)").
    */
   NV.carte = function (el, options) {
+    var rendu = L.svg();
     var carte = L.map(el, Object.assign({
       zoomSnap: 0.25,
       zoomDelta: 0.5,
       preferCanvas: false,
       attributionControl: true,
-      boxZoom: false
+      boxZoom: false,
+      // Un seul rendu pour les parcelles, qui sait atténuer leur remplissage.
+      renderer: rendu
     }, options || {}));
     carte.attributionControl.setPrefix(false);
     carte.createPane("reperes").style.zIndex = 350;
     carte.createPane("contexte").style.zIndex = 360;
     carte.createPane("surlignage").style.zIndex = 450;
+    if (NV.fondsPermis()) NV.selecteurFond(carte, rendu);
     return carte;
+  };
+
+  /* ------------------------------------------------------------ fonds */
+
+  function ign(couche, format) {
+    return "https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=" + couche +
+      "&STYLE=normal&FORMAT=" + format + "&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}";
+  }
+  function lien(url, texte) {
+    return '<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + texte + "</a>";
+  }
+  var OSM_DROITS = lien("https://www.openstreetmap.org/copyright", "© OpenStreetMap contributors");
+
+  /* OSM et OpenTopoMap : serveurs non prévus pour une application diffusée à
+   * grande échelle ; à remplacer par le Plan IGN à la vente. */
+  NV.FONDS = [
+    { id: "simple" },
+    { id: "osm", famille: "OpenStreetMap", zoomMax: 19,
+      url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png" },
+    { id: "topo", famille: "OpenStreetMap", zoomMax: 17, sousDomaines: "abc",
+      url: "https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png" },
+    { id: "photo", famille: "IGN", zoomMax: 19, url: ign("ORTHOIMAGERY.ORTHOPHOTOS", "image/jpeg") },
+    { id: "plan", famille: "IGN", zoomMax: 19, url: ign("GEOGRAPHICALGRIDSYSTEMS.PLANIGNV2", "image/png") }
+  ];
+
+  NV.attributionFond = function (f) {
+    if (f.id === "osm") return OSM_DROITS;
+    if (f.id === "topo") {
+      return NV.t("fond_donnees") + " " + OSM_DROITS + ", SRTM | " + NV.t("fond_style") + " © " +
+        lien("https://opentopomap.org", "OpenTopoMap") + " (" +
+        lien("https://creativecommons.org/licenses/by-sa/3.0/", "CC-BY-SA") + ")";
+    }
+    return f.famille === "IGN" ? "© " + lien("https://geoservices.ign.fr", "IGN") + ", " +
+      lien("https://www.etalab.gouv.fr/licence-ouverte-open-licence", "Licence Ouverte 2.0") : "";
+  };
+
+  /** Vrai seulement si le serveur de la page le dit (victor, sur le PC). */
+  NV.fondsPermis = function () {
+    var m = document.querySelector('meta[name="nemeton-fonds-externes"]');
+    return !!m && m.getAttribute("content") === "oui";
+  };
+
+  NV.fondChoisi = function () {
+    var id = NV.stockage.lire("nemeton-fond", "simple");
+    return NV.FONDS.filter(function (f) { return f.id === id; })[0] || NV.FONDS[0];
+  };
+
+  /** Compte les images en échec de suite ; au troisième, appelle repli (une fois). */
+  NV.suiviTuiles = function (repli) {
+    var echecs = 0, fini = false;
+    return {
+      recue: function () { echecs = 0; },
+      echec: function () { if (!fini && ++echecs >= 3) { fini = true; repli(); } }
+    };
+  };
+
+  /** Opacité d'un remplissage ; les hachures « manquant » restent lisibles. */
+  NV.remplissage = function (opacite, couleur, facteur) {
+    if (String(couleur).indexOf("nv-hachures") >= 0) facteur = Math.max(facteur, 0.7);
+    return Math.round(opacite * facteur * 1000) / 1000;
+  };
+
+  /** Liste des fonds et curseur de remplissage, en haut à droite de la carte. */
+  NV.selecteurFond = function (carte, rendu) {
+    var tuiles = null, facteur = 1;
+    var dessiner = rendu._updateStyle;
+    rendu._updateStyle = function (couche) {
+      dessiner.call(this, couche);
+      var o = couche.options;
+      if (facteur !== 1 && o.fill && couche._path) {
+        couche._path.setAttribute("fill-opacity", NV.remplissage(o.fillOpacity, o.fillColor || o.color, facteur));
+      }
+    };
+
+    var boite, liste, curseur, message;
+    function reglage() {
+      var v = Number(NV.stockage.lire("nemeton-remplissage", 0.6));
+      return v >= 0 && v <= 1 ? v : 0.6;
+    }
+    function redessiner() {
+      carte.eachLayer(function (c) { if (c._path && c._renderer === rendu) rendu._updateStyle(c); });
+    }
+    function poser(f) {
+      if (tuiles) { tuiles.remove(); tuiles = null; }
+      var externe = !!f.url;
+      facteur = externe ? reglage() : 1;
+      carte.getContainer().classList.toggle("nv-fond-externe", externe);
+      boite.querySelector(".nv-fond__remplissage").hidden = !externe;
+      liste.value = f.id;
+      redessiner();
+      if (!externe) return;
+      var suivi = NV.suiviTuiles(replier);
+      tuiles = L.tileLayer(f.url, {
+        subdomains: f.sousDomaines || "abc", maxNativeZoom: f.zoomMax, maxZoom: 22,
+        keepBuffer: 0, updateWhenIdle: true, attribution: NV.attributionFond(f),
+        // L'origine seule : OSM l'exige, et aucun identifiant de projet ne part.
+        referrerPolicy: "strict-origin-when-cross-origin"
+      });
+      tuiles.on("tileload", suivi.recue).on("tileerror", suivi.echec).addTo(carte);
+    }
+    /* Repli sans toucher au choix gardé : il sera réessayé à la prochaine vue. */
+    function replier() {
+      poser(NV.FONDS[0]);
+      message.textContent = NV.t("fond_repli");
+    }
+
+    var controle = L.control({ position: "topright" });
+    controle.onAdd = function () {
+      boite = L.DomUtil.create("div", "nv-fond");
+      var familles = {}, options = "";
+      NV.FONDS.forEach(function (f) {
+        var o = '<option value="' + f.id + '">' + NV.echapper(NV.t("fond_" + f.id)) + "</option>";
+        if (f.famille) familles[f.famille] = (familles[f.famille] || "") + o; else options += o;
+      });
+      Object.keys(familles).forEach(function (k) {
+        options += '<optgroup label="' + k + '">' + familles[k] + "</optgroup>";
+      });
+      boite.innerHTML = "<label>" + NV.echapper(NV.t("fond_titre")) +
+        ' <select class="nv-fond__liste">' + options + "</select></label>" +
+        '<label class="nv-fond__remplissage">' + NV.echapper(NV.t("fond_remplissage")) +
+        ' <input type="range" min="0" max="1" step="0.05"></label>' +
+        '<p class="nv-fond__message" role="status"></p>';
+      liste = boite.querySelector("select");
+      curseur = boite.querySelector("input");
+      message = boite.querySelector("p");
+      curseur.value = reglage();
+      liste.addEventListener("change", function () {
+        var f = NV.FONDS.filter(function (x) { return x.id === liste.value; })[0];
+        NV.stockage.ecrire("nemeton-fond", f.id);
+        message.textContent = "";
+        if (f.url && global.navigator.onLine === false) replier(); else poser(f);
+      });
+      curseur.addEventListener("input", function () {
+        NV.stockage.ecrire("nemeton-remplissage", Number(curseur.value));
+        facteur = Number(curseur.value);
+        redessiner();
+      });
+      L.DomEvent.disableClickPropagation(boite);
+      L.DomEvent.disableScrollPropagation(boite);
+      return boite;
+    };
+    controle.addTo(carte);
+    var choix = NV.fondChoisi();
+    if (choix.url && global.navigator.onLine === false) replier(); else poser(choix);
   };
 
   /** Ajoute (une fois) le motif de hachures dans le SVG du rendu Leaflet. */
@@ -479,6 +630,10 @@
 
   NV.textes({
     fr: {
+      fond_titre: "Fond", fond_simple: "Simple", fond_osm: "Standard", fond_topo: "OpenTopoMap",
+      fond_photo: "Photo aérienne", fond_plan: "Plan IGN", fond_remplissage: "Remplissage",
+      fond_donnees: "Données :", fond_style: "style :",
+      fond_repli: "Les images du fond ne viennent pas : retour au fond simple.",
       mcp_non_connecte: "Le connecteur nemeton ne répond pas ici : ouvrez cette vue dans l'application Claude de bureau où le serveur nemeton est installé.",
       mcp_non_connecte_distant: "Ajoutez le connecteur « {serveur} » dans Réglages → Connecteurs de claude.ai, puis rouvrez cette vue.",
       mcp_reauth: "Reconnectez le connecteur nemeton dans Réglages → Connecteurs.",
@@ -491,6 +646,10 @@
       nv_parcelle: "parcelle {liste}", nv_parcelles: "parcelles {liste}"
     },
     en: {
+      fond_titre: "Background", fond_simple: "Simple", fond_osm: "Standard", fond_topo: "OpenTopoMap",
+      fond_photo: "Aerial photo", fond_plan: "IGN map", fond_remplissage: "Fill",
+      fond_donnees: "Map data:", fond_style: "map style:",
+      fond_repli: "The background images do not come through: back to the simple background.",
       mcp_non_connecte: "The nemeton connector does not answer here: open this view in the Claude desktop app where the nemeton server is installed.",
       mcp_non_connecte_distant: "Add the “{serveur}” connector in claude.ai Settings → Connectors, then reopen this view.",
       mcp_reauth: "Reconnect the nemeton connector in Settings → Connectors.",
