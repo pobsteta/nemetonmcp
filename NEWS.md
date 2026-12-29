@@ -1,3 +1,12 @@
+# nemetonmcp 2026.12.5 (2026-12-29)
+
+- fix(rasters): chiffres ICD par année, classement sur l'alerte, année abîmée dite, mise en page (mission 405)
+- test(fonds): le sélecteur avec un Leaflet factice (mission 405)
+- test(contrat): icd_poids_defaut sans argument (mission 405)
+- test(contrat): lecteurs de l'ICD du cœur (mission 405)
+- docs: fonds de carte et ICD ; contours lisibles sur la photo (mission 405)
+- feat(vues): fonds de carte sur le PC (OSM, OpenTopoMap, IGN) et carte de l'ICD (mission 405)
+
 # nemetonmcp (en cours)
 
 - feat(vues): sur le PC, choix du fond de carte (simple, OpenStreetMap, OpenTopoMap, photo aérienne et Plan IGN) et transparence des parcelles ; rien ne change sur claude.ai (mission 405)
