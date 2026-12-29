@@ -766,7 +766,8 @@
 #'   `"regeneration"` (bundle only; default: the first with a layer).
 #' @return JSON. Bundle: `fichiers` (`manifeste`, `ugs`, `images`, all to
 #'   join to the artifact under `rasters/` for images), `couches` (id, theme,
-#'   label), `absentes` (missing groups, with how to produce them). One
+#'   label), `absentes` (missing groups, with how to produce them; failed
+#'   layers by id, and `unites`, with the reason). One
 #'   layer: its manifest entry, `fichier`, and `png_base64` on demand.
 #' @export
 vue_rasters <- function(projet, couche = NULL, date = NULL, langue = "fr",
@@ -829,13 +830,38 @@ vue_rasters <- function(projet, couche = NULL, date = NULL, langue = "fr",
   # reprend son entree et ses images du manifeste precedent (cle `cle`).
   fichier_man <- file.path(dossier, "rasters.json")
   avant <- tryCatch(jsonlite::read_json(fichier_man), error = function(e) NULL)
-  avant <- stats::setNames(avant$couches, vapply(avant$couches, function(e) e$id %||% "", ""))
+  # Premier rendu : ni manifeste ni couches, setNames(NULL, ...) echouerait.
+  avant <- avant$couches %||% list()
+  avant <- stats::setNames(avant, vapply(avant, function(e) e$id %||% "", ""))
   cle_ug <- .cle_fichiers(file.path(chemin, "data", c("parcels.gpkg", "ugs.json", "indicators.parquet")))
+  # Les unites ne servent qu'au grisage, aux statistiques et aux contours :
+  # en defaut, les cartes sortent sans elles et la raison est dite.
   ugs <- NULL
-  lire_ugs <- function() { if (is.null(ugs)) ugs <<- .ugs_rasters(id, chemin, langue); ugs }
+  ugs_lues <- FALSE
+  raison_ugs <- NULL
+  noter_ugs <- function(e) { raison_ugs <<- raison_ugs %||% conditionMessage(e); NULL }
+  lire_ugs <- function() {
+    if (!ugs_lues) {
+      ugs_lues <<- TRUE
+      ugs <<- tryCatch(.ugs_rasters(id, chemin, langue), error = noter_ugs)
+    }
+    ugs
+  }
+  avec_ugs <- function(expr) tryCatch(expr, error = noter_ugs)
+  rendre <- function(r, legende, fichier) {
+    u <- lire_ugs()
+    tryCatch(.rendre_png(r, legende, fichier, max_px, ugs = u), error = function(e) {
+      if (is.null(u)) stop(e)
+      # Si le rendu passe sans les unites, ce sont elles qui sont en defaut.
+      rd <- .rendre_png(r, legende, fichier, max_px, ugs = NULL)
+      noter_ugs(e)
+      rd
+    })
+  }
+  defauts <- list()
   insee <- tryCatch(as.character(.ns("load_parcels")(id)$code_insee[1]), error = function(e) NA)
   images <- character()
-  entrees <- lapply(cat_r$couches, function(cc) {
+  traiter <- function(cc) {
     cle <- .cle_couche(cc, cle_ug, max_px, langue)
     e <- avant[[cc$id]]
     imgs <- file.path(dossier, c(e$image, vapply(e$frise %||% list(), function(x) x$image %||% "", "")))
@@ -843,32 +869,45 @@ vue_rasters <- function(projet, couche = NULL, date = NULL, langue = "fr",
       images <<- c(images, imgs)
       return(e)
     }
-    r <- tryCatch(cc$lire(), error = function(e) NULL)
-    if (is.null(r)) return(NULL)
+    r <- cc$lire()
     fichier <- file.path(dossier_img, paste0(cc$id, ".png"))
-    rendu <- tryCatch(.rendre_png(r, cc$legende, fichier, max_px, ugs = lire_ugs()), error = function(e) NULL)
-    if (is.null(rendu)) return(NULL)
+    rendu <- rendre(r, cc$legende, fichier)
     images <<- c(images, fichier)
-    extra <- list(par_ug = .stats_ug(r, cc$legende, lire_ugs()))
+    extra <- list(par_ug = avec_ugs(.stats_ug(r, cc$legende, lire_ugs())))
     if (!is.null(cc$frise)) {
       dates <- .dates_frise(range(terra::values(cc$premiere, mat = FALSE), na.rm = TRUE))
       frise <- lapply(dates, function(d) {
         f <- file.path(dossier_img, paste0(cc$id, "_", gsub("-", "", d), ".png"))
-        rd <- tryCatch(.rendre_png(cc$frise(d), cc$legende, f, max_px, ugs = lire_ugs()), error = function(e) NULL)
+        rd <- tryCatch(rendre(cc$frise(d), cc$legende, f), error = function(e) NULL)
         if (is.null(rd)) return(NULL)
         images <<- c(images, f)
         list(date = d, image = paste0("rasters/", basename(f)))
       })
       extra$frise <- Filter(Negate(is.null), frise)
-      extra$serie_ug <- list(dates = dates, surfaces_ha = .serie_frise_ug(r, cc$premiere, dates, lire_ugs()))
+      extra$serie_ug <- list(dates = dates, surfaces_ha = avec_ugs(.serie_frise_ug(r, cc$premiere, dates, lire_ugs())))
     }
-    extra$cle <- cle
+    # Sans cle, une entree rendue sans ses unites sera refaite au prochain appel.
+    if (is.null(raison_ugs)) extra$cle <- cle
     .entree_couche(cc, rendu, paste0("rasters/", basename(fichier)), extra)
+  }
+  entrees <- lapply(cat_r$couches, function(cc) {
+    tryCatch(traiter(cc), error = function(e) {
+      defauts[[cc$id]] <<- paste0(cc$libelle, " : ", conditionMessage(e))
+      NULL
+    })
   })
   entrees <- unname(Filter(Negate(is.null), entrees))
 
   tx <- .textes_rasters(langue)
   ugs <- lire_ugs()
+  fichier_ugs <- NULL
+  if (!is.null(ugs)) {
+    fichier_ugs <- avec_ugs({
+      crs_m <- .crs_metrique(if (is.na(insee)) "" else insee)
+      .ecrire_geojson(.simplifier_wgs84(ugs, 1, crs_m), file.path(dossier, "ugs.geojson"))
+    })
+  }
+  absentes <- c(cat_r$absentes, defauts, if (!is.null(raison_ugs)) list(unites = raison_ugs))
   vars_regen <- if (!is.null(ugs)) sub("^regen_", "", grep("^regen_", names(ugs), value = TRUE)) else character()
   lu <- tryCatch(.lire_projet(id, langue), error = function(e) NULL)
   manifeste <- list(
@@ -879,18 +918,13 @@ vue_rasters <- function(projet, couche = NULL, date = NULL, langue = "fr",
     couches = entrees,
     variables_ug = lapply(vars_regen, function(v) list(id = paste0("regen_", v), theme = "regeneration",
                                                         libelle = unname(tx$regen_var[v]))),
-    absentes = cat_r$absentes
+    absentes = absentes
   )
   writeLines(.json(manifeste), fichier_man, useBytes = TRUE)
   # Images d'une couche disparue ou d'une ancienne frise : retirees.
   vieilles <- setdiff(normalizePath(list.files(dossier_img, pattern = "\\.png$", full.names = TRUE)),
                       normalizePath(images))
   unlink(vieilles)
-  fichier_ugs <- NULL
-  if (!is.null(ugs)) {
-    crs_m <- .crs_metrique(if (is.na(insee)) "" else insee)
-    fichier_ugs <- .ecrire_geojson(.simplifier_wgs84(ugs, 1, crs_m), file.path(dossier, "ugs.geojson"))
-  }
   list(projet = id, dossier = dossier,
        fichiers = list(manifeste = normalizePath(fichier_man), ugs = fichier_ugs,
                        images = unname(normalizePath(images))),
@@ -898,5 +932,5 @@ vue_rasters <- function(projet, couche = NULL, date = NULL, langue = "fr",
        couches = lapply(entrees, function(e) list(id = e$id, theme = e$theme, libelle = e$libelle,
                                                   date = e$date, n_frise = length(e$frise))),
        variables_ug = vapply(manifeste$variables_ug, `[[`, "", "id"),
-       absentes = cat_r$absentes)
+       absentes = absentes)
 }

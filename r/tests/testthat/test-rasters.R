@@ -602,3 +602,49 @@ test_that("la cle du cache d'images change avec le libelle de source", {
   expect_false(identical(cle(cc), cle(modifyList(cc, list(source_s2_libelle = "Theia (source déclarée : Sen2Cor)")))))
   expect_identical(cle(cc), cle(cc))
 })
+
+# Mission 393 : une couche ou des unites en defaut ne font pas perdre les cartes.
+couche_fictive <- function(id, lire) {
+  list(id = id, theme = "accessibilite", libelle = toupper(id), source = "test",
+       legende = .legende_classes(1:2, c("a", "b"), c("#00ff00", "#ff0000")),
+       lire = lire, sources = character())
+}
+
+paquet_fictif <- function(couches, env = parent.frame()) {
+  d <- withr::local_tempdir(.local_envir = env)
+  dir.create(file.path(d, "rasters"))
+  cat_r <- list(couches = stats::setNames(couches, vapply(couches, `[[`, "", "id")),
+                absentes = list(fast = "a produire"))
+  res <- .paquet_rasters("fictif", d, cat_r, d, file.path(d, "rasters"), "fr", 1600L)
+  list(res = res, man = jsonlite::read_json(file.path(d, "rasters.json")))
+}
+
+bonne <- function() raster_lambert(rep(1:2, length.out = 600))
+
+test_that("premier rendu sans manifeste, et couche en defaut rendue absente avec sa raison", {
+  skip_if_not_installed("png")
+  testthat::local_mocked_bindings(.ugs_rasters = function(...) NULL)
+  p <- paquet_fictif(list(couche_fictive("cassee", function() stop("fichier illisible")),
+                          couche_fictive("saine", bonne)))
+  expect_equal(vapply(p$man$couches, `[[`, "", "id"), "saine")
+  expect_match(p$res$absentes$cassee, "CASSEE.*fichier illisible")
+  expect_match(p$man$absentes$cassee, "fichier illisible")
+  expect_equal(p$res$absentes$fast, "a produire")
+})
+
+test_that("unites illisibles ou de geometrie en defaut : les cartes sortent, la raison est dite", {
+  skip_if_not_installed("png")
+  testthat::local_mocked_bindings(.ugs_rasters = function(...) stop("orientationIndex NaN"))
+  p <- paquet_fictif(list(couche_fictive("saine", bonne)))
+  expect_length(p$man$couches, 1L)
+  expect_match(p$man$absentes$unites, "orientationIndex")
+  expect_null(p$man$couches[[1]]$cle)
+
+  ug <- sf::st_sf(ug_id = "1", label = "UG 1",
+                  geometry = sf::st_sfc(sf::st_point(c(843100, 6685100)), crs = 2154))
+  testthat::local_mocked_bindings(.ugs_rasters = function(...) ug,
+                                  .masque_ugs = function(m, ugs, ...) if (!is.null(ugs)) stop("masque NaN"))
+  p <- paquet_fictif(list(couche_fictive("saine", bonne)))
+  expect_length(p$man$couches, 1L)
+  expect_match(p$man$absentes$unites, "masque NaN")
+})
