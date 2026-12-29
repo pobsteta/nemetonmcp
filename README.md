@@ -262,6 +262,13 @@ Les versions suivent la règle de nemeton. Une version publiée est `AAAA.M.N`
 PR notent leurs changements sous `# nemetonmcp (en cours)` en tête de
 `NEWS.md`.
 
+Entre deux versions le numéro ne change pas, or il entre dans la clé des cartes
+en cache (paquet R et victor) et `claude plugin update` ne voit rien de neuf à
+numéro égal : pour voir un changement, publier une version ou forcer le recalcul.
+Les étiquettes `version:*` des PR sont sans effet.
+La version publiée s'installe avec
+`remotes::install_github("pobsteta/nemetonmcp@*release", subdir = "r")`.
+
 Pour publier :
 
 1. `node outils/version.mjs poser` dans une PR (version stable et entrée de

@@ -54,13 +54,33 @@ export function incoherences({ description, npm, plugin, titre }) {
   return defauts;
 }
 
+// Message si v n'est pas la suite des étiquettes : dernier N de son mois + 1
+// (1 pour un nouveau mois), et jamais un mois antérieur au dernier publié.
+export function horsSuite(v, etiquettes) {
+  const rang = (x) => x.split(".")[0] * 12 + Number(x.split(".")[1]);
+  const mois = v.split(".").slice(0, 2).join(".");
+  const anterieur = etiquettes.map((e) => e.replace(/^v/, ""))
+    .some((e) => /^\d{4}\.\d{1,2}\.\d+$/.test(e) && rang(e) > rang(v));
+  if (anterieur) return `${v} n'est pas la suite : un mois plus récent est déjà publié`;
+  const attendue = suivante("", etiquettes, mois);
+  return v === attendue ? null : `${v} n'est pas la suite : attendu ${attendue}`;
+}
+
+export function dateParis(date = new Date()) {
+  return date.toLocaleDateString("en-CA", { timeZone: "Europe/Paris" });
+}
+
 // tag : commit pointé par vX (null s'il n'existe pas) ; release : existe-t-elle ?
-export function decider({ fichiers, sha, tag, release }) {
+export function decider({ fichiers, sha, tag, release, etiquettes = [] }) {
   const defauts = incoherences(fichiers);
   if (defauts.length) return { action: "erreur", message: defauts.join(" ; ") };
   const { base, dev } = lireVersion(fichiers.description);
   if (dev) return { action: "rien", message: `${fichiers.description} : version de travail, rien à publier.` };
-  if (!tag) return { action: "publier", message: `v${base} : étiquette et release à créer.` };
+  if (!tag) {
+    const defaut = horsSuite(base, etiquettes);
+    if (defaut) return { action: "erreur", message: defaut };
+    return { action: "publier", message: `v${base} : étiquette et release à créer.` };
+  }
   if (release) return { action: "rien", message: `v${base} est déjà publiée.` };
   if (tag === sha) return { action: "release", message: `v${base} : étiquette posée, release à créer.` };
   return { action: "avertir", message: `v${base} étiquetée sur un autre commit (${tag}) et sans release : à corriger à la main.` };
@@ -173,10 +193,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       break;
     case "poser": {
       if (arg && !STABLE.test(arg)) echec(`version non conforme AAAA.M.N : ${arg}`);
-      const n = arg ?? suivante(lireVersion(v.description)?.base, etiquettes());
+      const n = arg ?? suivante("", etiquettes());
       if (etiquettes().includes(`v${n}`)) echec(`v${n} existe déjà`);
+      const defaut = horsSuite(n, etiquettes());
+      if (defaut) echec(defaut);
       ecrireVersion(n);
-      writeFileSync(chemin(FICHIERS.news), poser(v.description, n, journal(), nouveautes(), new Date().toISOString().slice(0, 10)));
+      writeFileSync(chemin(FICHIERS.news), poser(v.description, n, journal(), nouveautes(), dateParis()));
       console.log(n);
       break;
     }
@@ -189,7 +211,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       break;
     case "decider": {
       const [tag, release] = reste;
-      const d = decider({ fichiers: v, sha: arg, tag: tag || null, release: release === "oui" });
+      const d = decider({ fichiers: v, sha: arg, tag: tag || null, release: release === "oui", etiquettes: etiquettes() });
       if (d.action === "erreur") echec(d.message);
       console.error(d.message);
       console.log(d.action);
