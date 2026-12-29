@@ -58,6 +58,9 @@
                                   "mask_polygon", "source_s2"),
   read_fordead_layer          = c("con", "zone_id", "layer", "run_id", "cache_dir",
                                   "apply_zone_mask", "mask_polygon", "source_s2"),
+  icd_poids_defaut            = character(),
+  icd_poids_valider           = c("poids"),
+  read_icd_raster             = c("zone_id", "annee", "result_dir", "layer", "a_date", "source_s2"),
   read_fast_alert_mask        = c("con", "zone_id", "run_id", "cache_dir", "apply_zone_mask",
                                   "mask_polygon", "source_s2"),
   reconfort_cache_manifest    = c("cache_dir", "zone_id", "run_id", "include_range", "source_s2"),
@@ -86,8 +89,8 @@
 
 .contrat_nemeton_noms <- function() names(.contrat_nemeton_fonctions)
 
-test_that("le contrat nemeton compte 15 fonctions, sans doublon", {
-  expect_length(.contrat_nemeton_noms(), 15L)
+test_that("le contrat nemeton compte 18 fonctions, sans doublon", {
+  expect_length(.contrat_nemeton_noms(), 18L)
   expect_false(anyDuplicated(.contrat_nemeton_noms()) > 0L)
 })
 
