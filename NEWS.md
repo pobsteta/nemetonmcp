@@ -1,3 +1,9 @@
+# nemetonmcp (en cours)
+
+- Versions comme nemeton : `.9000` entre deux versions, plus de version posée
+  par la CI après une fusion ; publication par une PR qui pose la version
+  stable (mission 399).
+
 # nemetonmcp 2026.12.5 (2026-12-29)
 
 - fix(rasters): chiffres ICD par année, classement sur l'alerte, année abîmée dite, mise en page (mission 405)

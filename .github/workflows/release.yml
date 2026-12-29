@@ -1,23 +1,11 @@
-# Publication automatique d'une version après chaque fusion sur main.
+# Publication d'une version, quand le workflow CI réussit sur main.
 #
-# Se lance quand le workflow CI réussit sur main (donc jamais sur du code
-# rouge), ou à la main (Actions → release → Run workflow).
-#
-#   1. Si la version de r/DESCRIPTION n'a pas encore d'étiquette (montée à la
-#      main dans la PR, ou première version), elle est publiée telle quelle.
-#   2. Sinon, nouvelle version calendaire AAAA.M.N, comme marculus
-#      (vAAAA.MM.N) : année et mois UTC du jour, N = compteur du mois qui
-#      repart à 1 chaque mois (2026.11.1, 2026.11.2, … puis 2026.12.1), d'après
-#      les étiquettes v* existantes. Mois sans zéro initial (2027.1.1) : semver
-#      et R l'exigent. Étiquette de la PR fusionnée :
-#        version:aucune → pas de version      toute autre, ou aucune → AAAA.M.N
-#      (version:majeure et version:mineure n'ont plus d'effet.)
-#      outils/version.mjs écrit la version dans r/DESCRIPTION, package.json,
-#      plugin.json et ajoute à NEWS.md la liste des PR depuis la dernière
-#      version ; le commit « Version AAAA.M.N » est poussé sur main.
-#   3. Étiquette annotée vAAAA.M.N et release GitHub, avec la section de NEWS.md.
-#
-# Un push fait avec GITHUB_TOKEN ne relance aucun workflow : pas de boucle.
+# Une fusion ne publie rien tant que la version porte .9000. Publier, c'est
+# fusionner une PR qui pose la version stable et son entrée dans NEWS.md
+# (node outils/version.mjs poser) : étiquette vAAAA.M.N et release partent
+# alors seules, une seule fois. La décision est dans outils/version.mjs.
+# Relance à la main (Actions → release → Run workflow) : sur main, si la CI
+# de ce commit est verte.
 name: release
 
 on:
@@ -26,25 +14,20 @@ on:
     types: [completed]
     branches: [main]
   workflow_dispatch:
-    inputs:
-      niveau:
-        description: "Version calendaire (auto : sauf si la dernière PR porte version:aucune)"
-        type: choice
-        default: auto
-        options: [auto, publier, aucune]
 
 permissions:
   contents: write
-  pull-requests: read
+  actions: read
 
+# Un groupe par commit : une publication en attente n'est jamais remplacée.
 concurrency:
-  group: release
+  group: release-${{ github.event.workflow_run.head_sha || github.sha }}
   cancel-in-progress: false
 
 jobs:
   release:
     if: >-
-      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.event == 'push')
     runs-on: ubuntu-24.04
@@ -52,66 +35,49 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
-      NIVEAU: ${{ inputs.niveau || 'auto' }}
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: main
+          ref: ${{ env.SHA }}
           fetch-depth: 0
 
       - uses: actions/setup-node@v7
         with:
           node-version: 22
 
-      - name: Version à publier
-        id: v
+      - name: CI verte (relance à la main)
+        if: github.event_name == 'workflow_dispatch'
         run: |
-          git config user.name  "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          v="$(node outils/version.mjs)"
-          if ! git rev-parse -q --verify "refs/tags/v$v" >/dev/null; then
-            echo "v$v sans étiquette : publiée telle quelle."
-            echo "version=$v" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-
-          niveau="$NIVEAU"
-          if [ "$niveau" = auto ]; then
-            etiquettes="$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/pulls" \
-              --jq '[.[0].labels[]?.name] | join(",")' 2>/dev/null || true)"
-            echo "Étiquettes de la PR : ${etiquettes:-aucune}"
-            case ",$etiquettes," in
-              *,version:aucune,*) niveau=aucune ;;
-              *)                  niveau=publier ;;
-            esac
-          fi
-          if [ "$niveau" = aucune ]; then
-            echo "Pas de nouvelle version demandée."
-            exit 0
-          fi
-          if [ -z "$(git log "v$v..HEAD" --format=%h)" ]; then
-            echo "Aucun commit depuis v$v : rien à publier."
-            exit 0
-          fi
-
-          n="$(node outils/version.mjs monter)"
-          node outils/version.mjs verifier
-          git commit -am "Version $n"
-          git push origin HEAD:main
-          echo "version=$n" >> "$GITHUB_OUTPUT"
+          n="$(gh run list --workflow ci.yml --commit "$SHA" --status success --json databaseId --jq length)"
+          [ "$n" -gt 0 ] || { echo "::error::pas de CI verte pour $SHA"; exit 1; }
 
       - name: Étiquette et release
-        if: steps.v.outputs.version != ''
         run: |
-          v="${{ steps.v.outputs.version }}"
-          precedente="$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)"
+          v="$(node outils/version.mjs)"
+          # Relu sur le dépôt distant juste avant de publier.
+          git fetch --force --tags origin
+          tag="$(git rev-parse -q --verify "refs/tags/v$v^{commit}" || true)"
+          release=non
+          if gh release view "v$v" >/dev/null 2>&1; then release=oui; fi
+          action="$(node outils/version.mjs decider "$SHA" "$tag" "$release")"
+          case "$action" in
+            rien) exit 0 ;;
+            avertir) echo "::warning::v$v étiquetée sur un autre commit et sans release."; exit 0 ;;
+            publier|release) ;;
+            *) echo "::error::décision inconnue : $action"; exit 1 ;;
+          esac
+          precedente="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$SHA^" 2>/dev/null || true)"
           node outils/version.mjs notes "$v" > notes.md
           [ -s notes.md ] || echo "Version $v." > notes.md
           if [ -n "$precedente" ]; then
             printf '\n**Changements** : %s/%s/compare/%s...v%s\n' \
               "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$precedente" "$v" >> notes.md
           fi
-          git tag -a "v$v" -m "nemetonmcp $v"
-          git push origin "v$v"
+          if [ "$action" = publier ]; then
+            git config user.name  "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -a "v$v" -m "nemetonmcp $v" "$SHA"
+            git push origin "v$v"
+          fi
           gh release create "v$v" --title "v$v" --notes-file notes.md --verify-tag
           echo "Release v$v publiée." >> "$GITHUB_STEP_SUMMARY"
