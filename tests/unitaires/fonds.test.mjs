@@ -84,3 +84,78 @@ test("transparence : remplissage atténué, hachures lisibles, fond simple incha
   assert.equal(NV.remplissage(1, "url(#nv-hachures)", 0.1), 0.7);
   assert.equal(NV.remplissage(0, "transparent", 0.5), 0);
 });
+
+/* Le sélecteur avec un Leaflet et un DOM factices (le vrai navigateur est
+ * dans tests/vues.test.mjs, que la mesure de couverture ne voit pas). */
+function element(extra = {}) {
+  const ecouteurs = {};
+  return Object.assign({
+    value: "", hidden: false, textContent: "", attributs: {},
+    addEventListener: (t, f) => { ecouteurs[t] = f; },
+    declencher: (t) => ecouteurs[t](),
+    setAttribute(k, v) { this.attributs[k] = v; }
+  }, extra);
+}
+function monter({ enLigne = true } = {}) {
+  const liste = element(), curseur = element(), message = element(), bloc = element();
+  const boite = element({ querySelector: (s) => ({ select: liste, input: curseur, p: message, ".nv-fond__remplissage": bloc })[s] });
+  const tuiles = [];
+  const chemin = element();
+  const couches = [];
+  const rendu = { _updateStyle(c) { c._path.setAttribute("fill-opacity", c.options.fillOpacity); } };
+  globalThis.L = {
+    svg: () => rendu,
+    map: (el, o) => ({
+      attributionControl: { setPrefix() {} },
+      createPane: () => ({ style: {} }),
+      getContainer: () => ({ classList: { toggle() {} } }),
+      eachLayer: (f) => couches.forEach(f),
+      options: o
+    }),
+    control: () => ({ addTo() { this.onAdd(); } }),
+    DomUtil: { create: () => boite },
+    DomEvent: { disableClickPropagation() {}, disableScrollPropagation() {} },
+    tileLayer: (url, options) => {
+      const t = { url, options, ecouteurs: {}, retiree: false,
+        on(n, f) { this.ecouteurs[n] = f; return this; }, addTo() { tuiles.push(this); }, remove() { this.retiree = true; } };
+      return t;
+    }
+  };
+  Object.defineProperty(globalThis, "navigator", { value: { onLine: enLigne }, configurable: true });
+  meta = { getAttribute: () => "oui" };
+  NV.carte("carte");
+  const parcelle = { _renderer: rendu, _path: chemin, options: { fill: true, fillOpacity: 0.8, color: "#000" } };
+  couches.push(parcelle);
+  const choisir = (id) => { liste.value = id; liste.declencher("change"); };
+  return { liste, curseur, message, bloc, tuiles, chemin, choisir };
+}
+
+test("sélecteur : choix, tuiles, curseur, retour au simple", () => {
+  stockage.clear();
+  const s = monter();
+  assert.equal(s.tuiles.length, 0);
+  assert.equal(s.bloc.hidden, true);
+  s.choisir("topo");
+  assert.equal(s.tuiles[0].options.maxNativeZoom, 17);
+  assert.equal(s.tuiles[0].options.keepBuffer, 0);
+  assert.equal(s.tuiles[0].options.referrerPolicy, "strict-origin-when-cross-origin");
+  assert.equal(s.chemin.attributs["fill-opacity"], 0.48);
+  s.curseur.value = "0.25"; s.curseur.declencher("input");
+  assert.equal(s.chemin.attributs["fill-opacity"], 0.2);
+  assert.equal(stockage.get("nemeton-remplissage"), "0.25");
+  s.choisir("simple");
+  assert.equal(s.tuiles[0].retiree, true);
+  assert.equal(s.chemin.attributs["fill-opacity"], 0.8);
+});
+
+test("sélecteur : repli hors ligne ou sur échecs, sans effacer le choix", () => {
+  stockage.set("nemeton-fond", '"plan"');
+  const hors = monter({ enLigne: false });
+  assert.equal(hors.tuiles.length, 0);
+  assert.equal(hors.liste.value, "simple");
+  assert.equal(hors.message.textContent, NV.t("fond_repli"));
+  const s = monter();
+  for (let i = 0; i < 3; i++) s.tuiles[0].ecouteurs.tileerror();
+  assert.equal(s.liste.value, "simple");
+  assert.equal(stockage.get("nemeton-fond"), '"plan"');
+});
