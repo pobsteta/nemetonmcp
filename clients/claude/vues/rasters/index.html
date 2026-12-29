@@ -31,6 +31,8 @@
   .rs__couche[aria-pressed="true"] { background: var(--nv-action-voile); border-color: var(--nv-action-encre); }
   .rs__couche small { color: var(--nv-encre-2); font-size: 12px; }
   .rs__absente { font-size: 12px; color: var(--nv-encre-2); border-left: 3px solid var(--nv-trait); padding: 2px 0 2px 8px; }
+  .leaflet-top .nv-fond { margin-top: 56px; }
+  #legende { max-width: 260px; }
   .rs__opacite { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--nv-encre-2); }
 
   .rs__carte { position: relative; min-height: 0; }
@@ -46,7 +48,7 @@
   .rs__titre-carte .rs__source { font-weight: 400; color: var(--nv-encre-2); }
   .rs-pixels { image-rendering: pixelated; image-rendering: crisp-edges; }
   .rs__frise {
-    position: absolute; z-index: 800; right: 12px; bottom: 22px; width: min(420px, calc(100% - 260px));
+    position: absolute; z-index: 800; right: 12px; bottom: 22px; width: min(420px, calc(100% - 336px));
     background: var(--nv-surface); border: 1px solid var(--nv-trait); border-radius: var(--nv-r);
     box-shadow: var(--nv-ombre); padding: 8px 10px; display: grid; grid-template-columns: auto 1fr; gap: 4px 10px; align-items: center;
   }
@@ -100,6 +102,7 @@
     .rs__couche { min-width: 180px; }
     .rs__panneau { border-left: 0; border-top: 1px solid var(--nv-trait); overflow: visible; }
     .rs__frise { left: 12px; right: 12px; width: auto; bottom: auto; top: 52px; }
+    .leaflet-top .nv-fond { margin-top: 170px; }
   }
 </style>
 
@@ -138,7 +141,7 @@
       <div class="rs__frise" id="frise" hidden>
         <button class="nv-bouton" type="button" id="btn-lecture" data-t="lire">Lire</button>
         <input type="range" id="frise-curseur" min="0" max="0" step="1" aria-describedby="frise-date">
-        <div class="rs__frise-date"><span data-t="detecte_avant">Détecté jusqu'au</span> <strong id="frise-date"></strong></div>
+        <div class="rs__frise-date"><span id="frise-titre">Détecté jusqu'au</span> <strong id="frise-date"></strong></div>
       </div>
     </section>
 
@@ -297,9 +300,9 @@
     });
     $("couches").innerHTML = html.join("");
     $("aucune-couche").hidden = cs.length + vs.length > 0;
-    var groupes = { sante: ["fordead", "fast", "reconfort"], accessibilite: ["accessibilite"], regeneration: ["regeneration"] }[theme] || [];
+    var groupes = { sante: ["fordead", "fast", "reconfort", "icd"], accessibilite: ["accessibilite", "acc_skidder", "acc_porteur", "acc_camion_dfci", "acc_classes_debardage"], regeneration: ["regeneration"] }[theme] || [];
     var abs = man.absentes || {};
-    $("absentes").innerHTML = groupes.filter(function (g) { return abs[g]; }).map(function (g) {
+    $("absentes").innerHTML = groupes.concat("unites").filter(function (g) { return abs[g]; }).map(function (g) {
       return "<p class='rs__absente'>" + E(NV.t("a_produire", { texte: abs[g] })) + "</p>";
     }).join("");
   }
@@ -347,14 +350,15 @@
     if ($("frise").hidden) return;
     $("frise-curseur").max = String(f.length - 1);
     $("frise-curseur").value = String(indexFrise);
-    $("frise-date").textContent = dateLisible(f[indexFrise].date);
+    $("frise-date").textContent = f[indexFrise].libelle || dateLisible(f[indexFrise].date);
+    $("frise-titre").textContent = coucheCourante().frise_titre || NV.t("detecte_avant");
     $("btn-lecture").textContent = NV.t(lecture ? "pause" : "lire");
   }
   function allerA(i) {
     var c = coucheCourante(); if (!c || !c.frise) return;
     indexFrise = Math.max(0, Math.min(c.frise.length - 1, i));
     if (image) image.setUrl(imageCourante(c)); else rendreImage();
-    rendreFrise(); rendreFiche();
+    rendreFrise(); rendreFiche(); rendreClassement();
   }
   $("frise-curseur").addEventListener("input", function () { arreterLecture(); allerA(Number(this.value)); });
   function arreterLecture() { if (lecture) { clearInterval(lecture); lecture = null; } }
@@ -405,7 +409,7 @@
           E(NV.t("contexte_gris", { m: NV.nombre(man.contexte.marge_m || 0, 0) })) + "</span></div>";
       }
       $("titre-carte").textContent = c.libelle + (c.date ? " · " + dateLisible(c.date) : "");
-      $("source-carte").textContent = c.source || ""; $("source-carte").hidden = !c.source;
+      $("source-carte").textContent = [c.source, c.note].filter(Boolean).join(" · "); $("source-carte").hidden = !c.source;
     } else if (v) {
       var d = domaineUG(v.id);
       h = "<div class='nv-degrade' style='background:linear-gradient(90deg," + degrade(RAMPE_UG) + ")'></div>" +
@@ -444,8 +448,8 @@
   function scoreUG(id) {
     var c = coucheCourante(), v = variableCourante();
     if (v) { var x = props.get(id)[v.id]; return x == null ? null : x; }
-    if (!c || !c.par_ug || !c.par_ug[id]) return null;
-    var s = c.par_ug[id];
+    var s = statsUG(c, id);
+    if (!s) return null;
     if (c.legende.type === "continu") return s.moyenne;
     if (c.frise && c.serie_ug && c.serie_ug.surfaces_ha && c.serie_ug.surfaces_ha[id] && indexFrise != null) {
       var p = props.get(id), surf = p && p.surface_ha;
@@ -454,9 +458,21 @@
     }
     return partPeinte(c, s);
   }
+  /* Statistiques d'une unité à l'année du curseur, quand R les donne par année. */
+  function anneeStats(c) {
+    var f = c && c.frise && indexFrise != null ? c.frise[indexFrise] : null;
+    return f && f.par_ug ? f : null;
+  }
+  function statsUG(c, id) {
+    var f = anneeStats(c), t = f ? f.par_ug : c && c.par_ug;
+    return (t && t[id]) || null;
+  }
   function partPeinte(c, s) {
-    var peintes = {};
-    (c.legende.classes || []).forEach(function (k) { if (k.couleur) peintes[k.valeur] = true; });
+    // La légende dit quelles classes comptent ; à défaut, les classes colorées.
+    var peintes = {}, dites = c.legende.concernees;
+    (c.legende.classes || []).forEach(function (k) {
+      if (dites ? dites.indexOf(k.valeur) >= 0 : k.couleur) peintes[k.valeur] = true;
+    });
     var t = 0;
     Object.keys(s.parts || {}).forEach(function (k) { if (peintes[k]) t += s.parts[k]; });
     return t;
@@ -468,7 +484,8 @@
     var sansClassement = c && c.legende && (c.legende.type === "bivarie" ||
       (c.legende.type === "classes" && c.theme !== "sante"));
     var cle = v ? "classement_ug" : c && c.legende.type === "continu" ? "classement_continu" : "classement_classes";
-    $("titre-classement").textContent = NV.t(cle);
+    var an = !v && anneeStats(c);
+    $("titre-classement").textContent = NV.t(cle) + (an ? " · " + (an.libelle || an.date) : "");
     if ((!c && !v) || sansClassement) { $("classement").innerHTML = ""; $("titre-classement").textContent = ""; return; }
     var liste = Array.from(props.values()).map(function (p) { return { p: p, s: scoreUG(p.ug_id) }; })
       .filter(function (x) { return x.s != null; })
@@ -519,7 +536,7 @@
       h = "<div class='rs__chiffres'><div><span class='nv-etiquette'>" + E(v.libelle) + "</span><span class='nv-chiffre'>" +
         (x == null ? E(NV.t("manquant")) : NV.nombre(x, 2)) + "</span></div></div>";
     } else if (c) {
-      var s = c.par_ug && c.par_ug[p.ug_id];
+      var s = statsUG(c, p.ug_id), an = anneeStats(c);
       if (!s) h = "<p class='nv-muet'>" + E(NV.t("hors_couche")) + "</p>";
       else if (c.legende.type === "continu") {
         h = "<div class='rs__chiffres'>" + ["moyenne", "min", "max"].map(function (k) {
@@ -529,7 +546,8 @@
         var lib = {}, coul = {};
         (c.legende.classes || []).forEach(function (k) { lib[k.valeur] = k.libelle || String(k.valeur); coul[k.valeur] = k.couleur; });
         var cles = Object.keys(s.parts || {}).sort(function (a, b) { return Number(a) - Number(b); });
-        h = "<div class='rs__parts' aria-hidden='true'>" + cles.map(function (k) {
+        h = (an ? "<span class='nv-etiquette rs__an'>" + E(an.libelle || an.date) + "</span>" : "") +
+          "<div class='rs__parts' aria-hidden='true'>" + cles.map(function (k) {
           return "<span style='width:" + (100 * s.parts[k]).toFixed(1) + "%;background:" + (coul[k] || "var(--nv-surface-2)") + "'></span>";
         }).join("") + "</div><div class='rs__parts-leg'>" + cles.map(function (k) {
           return "<div><span><span class='rs__case" + (coul[k] ? "" : " rs__case--vide") + "' style='background:" + (coul[k] || "transparent") + "'></span>" +
@@ -562,7 +580,7 @@
       couche: c ? { id: c.id, libelle: c.libelle, source: c.source, date: c.date, legende: c.legende,
         date_frise: indexFrise != null && c.frise ? c.frise[indexFrise].date : null } : null,
       variable_ug: v ? { id: v.id, libelle: v.libelle } : null,
-      unite: p ? { label: p.label, surface_ha: p.surface_ha, statistiques: c && c.par_ug ? c.par_ug[p.ug_id] || null : null,
+      unite: p ? { label: p.label, surface_ha: p.surface_ha, statistiques: statsUG(c, p.ug_id),
         serie: c && c.serie_ug && c.serie_ug.surfaces_ha ? { dates: c.serie_ug.dates, surfaces_ha: c.serie_ug.surfaces_ha[p.ug_id] } : null,
         valeur: v ? p[v.id] : null } : null,
       classement: Array.from(props.values()).map(function (x) { return { label: x.label, valeur: scoreUG(x.ug_id) }; })

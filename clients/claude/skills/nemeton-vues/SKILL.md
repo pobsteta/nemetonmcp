@@ -1,6 +1,6 @@
 ---
 name: nemeton-vues
-description: Créer un projet nemeton et publier ses vues interactives dans Claude (Sélection des parcelles, Calcul en cours, Atlas du projet, Plan d'actions partagé, Cartes du projet : santé des forêts, accessibilité, régénération) à partir du connecteur MCP nemeton, local ou distant. À utiliser dès qu'un utilisateur parle de diagnostiquer une forêt, de créer un projet nemeton, de choisir des parcelles cadastrales, de lancer ou suivre un calcul, de voir, explorer ou partager les résultats d'un projet (familles, indicateurs, carte, radar), de planifier des actions sylvicoles (éclaircie, plantation, martelage Marculus), ou de voir le dépérissement (FORDEAD, FAST, RECONFORT), l'accessibilité au débardage ou le climat de la régénération sur une carte.
+description: Créer un projet nemeton et publier ses vues interactives dans Claude (Sélection des parcelles, Calcul en cours, Atlas du projet, Plan d'actions partagé, Cartes du projet : santé des forêts, accessibilité, régénération) à partir du connecteur MCP nemeton, local ou distant. À utiliser dès qu'un utilisateur parle de diagnostiquer une forêt, de créer un projet nemeton, de choisir des parcelles cadastrales, de lancer ou suivre un calcul, de voir, explorer ou partager les résultats d'un projet (familles, indicateurs, carte, radar), de planifier des actions sylvicoles (éclaircie, plantation, martelage Marculus), ou de voir le dépérissement (FORDEAD, FAST, RECONFORT, ICD), l'accessibilité au débardage ou le climat de la régénération sur une carte.
 ---
 
 # Vues nemeton dans Claude
@@ -245,6 +245,14 @@ régénération par unité, propriétés `regen_*` de `ugs.geojson`), `absentes`
 Dans la conversation, `vue_rasters(projet, couche, date)` rend une seule
 couche (par exemple la sévérité FORDEAD au 30 juin) ; `inclure_png = true`
 ajoute l'image en base64.
+
+## Fonds de carte (vues du PC seulement)
+
+Dans les vues ouvertes par victor, l'utilisateur choisit en haut à droite de la
+carte : Simple (par défaut), OpenStreetMap (Standard, OpenTopoMap) ou IGN
+(Photo aérienne, Plan IGN), et règle le remplissage des parcelles. Sur
+claude.ai les images externes sont bloquées : le choix n'y apparaît pas, ne
+pas le proposer dans une vue publiée.
 
 ## Publier une vue
 

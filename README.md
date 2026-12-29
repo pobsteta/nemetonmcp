@@ -22,7 +22,7 @@ Le brief qui cadre le projet est dans
 | --- | --- |
 | `r/` | Paquet R **nemetonmcp** : étend le serveur MCP de nemetonshiny (10 outils existants, dont `croiser_onf` et `appliquer_ugf` pour les UGF numérotées depuis le parcellaire ONF) avec `chercher_commune`, `parcelles_commune`, `creer_projet`, `vue_atlas`, `contexte_carto`, `detail_indicateur`, `fiche_projet` (fiche d'un projet en cache, avec un bloc `display_report` pour VICTOR), les outils du plan d'actions (`plan_actions`, `ajouter_action`, `modifier_action`, `supprimer_action`, `profils_experts`, `exporter_marculus`) `vue_rasters` (rasters du projet pré-rendus en PNG géoréférencés : santé des forêts, accessibilité, climat de la régénération) `alertes_sanitaires` (alertes de dépérissement par UGF, tirées des mêmes couches, pour la conversation) `regen_essences` (essences les mieux adaptées à la régénération par UGF, classement du cœur sur l'analyse de régénération en cache) et `chercher_connaissances` (passages du corpus documentaire RAG avec leurs citations ; base `NEMETON_KNOWLEDGE_DB_URL` ou `NEMETON_DB_URL`, embedding `NEMETON_MCP_RAG_EMBED` et sa clé) ; le sert en local (stdio) ou à distance (HTTP, authentification Keycloak, liens de téléchargement signés) |
 | `clients/claude/` | **Plugin Claude Code** : manifeste (`.claude-plugin/plugin.json`), déclaration du serveur MCP `nemeton` (`.mcp.json`), vues et skill ci-dessous |
-| `clients/claude/vues/moteur/` | Moteur commun des vues : `nemeton-view.js` (carte Leaflet sans tuiles, palettes, radar, i18n FR/EN, appels au connecteur) et `nemeton-view.css` (charte, thème clair et sombre, styles Leaflet inlinés) |
+| `clients/claude/vues/moteur/` | Moteur commun des vues : `nemeton-view.js` (carte Leaflet, fond vectoriel ou fonds en tuiles sur le PC, palettes, radar, i18n FR/EN, appels au connecteur) et `nemeton-view.css` (charte, thème clair et sombre, styles Leaflet inlinés) |
 | `clients/claude/vues/selection/` | **Vue 0 — Sélection des parcelles** : carte de la commune, clic pour ajouter ou retirer, recherche « AB 12 », sélection au rectangle, surface totale, BD Forêt en repère, « Créer le projet » via le connecteur ou liste d'IDU à copier |
 | `clients/claude/vues/atlas/` | **Vue 1 — Atlas du projet** : rail des 12 familles, carte choroplèthe ou bivariée 5 × 5, tableau lié à la carte, fiche d'UG avec radar 12 axes et sous-indicateurs, valeurs manquantes hachurées avec leur raison, comparaison de deux UG, « Demander à Claude », exports CSV et GeoPackage |
 | `clients/claude/vues/calcul/` | **Vue 2 — Calcul en cours** : suivi en direct d'`etat_calcul` (avancement, indicateurs, temps écoulé, tâche), Annuler avec confirmation, Relancer, journal en cas d'échec, invitation à ouvrir l'Atlas ; lisible sur téléphone |
@@ -33,6 +33,20 @@ Le brief qui cadre le projet est dans
 | `.claude-plugin/marketplace.json` | Marketplace Claude Code du dépôt, qui pointe vers `clients/claude/` |
 | `deploiement/` | Connecteur distant : client Keycloak, proxy HTTPS (Caddy), service systemd, variables d'environnement |
 | `outils/`, `tests/` | Fabrication (CSS, données d'exemple, assemblage d'une vue, versions) et tests unitaires et de bout en bout |
+
+## Fonds de carte sur le PC
+
+La page qui sert les vues sur le PC (victor) pose
+`<meta name="nemeton-fonds-externes" content="oui">`. Le moteur propose alors
+Simple (par défaut, sans réseau), OpenStreetMap Standard (zoom 19),
+OpenTopoMap (zoom 17, étiré au-delà), Photo aérienne et Plan IGN
+(Géoplateforme, sans clé, zoom 19, Licence Ouverte 2.0), avec un curseur de
+remplissage. Le choix est gardé dans le navigateur ; si les images ne viennent
+pas, retour au fond simple. Seule l'origine de la page part en `Referer`.
+Sans cette balise (claude.ai), aucune tuile n'est demandée.
+
+Les serveurs d'OpenStreetMap et d'OpenTopoMap ne sont pas prévus pour une
+application diffusée à grande échelle : à remplacer par le Plan IGN à la vente.
 
 ## Installation
 
@@ -295,7 +309,7 @@ telle quelle. Les PR sont fusionnées en « squash » : leur titre devient la li
   réessaie après fermeture. L'import du martelage Marculus reste dans
   nemetonshiny.
 - Les cartes du lot 4 montrent ce que nemetonshiny a déjà calculé (FORDEAD,
-  FAST, RECONFORT, accessibilité, régénération) ; `vue_rasters` ne relance
+  FAST, RECONFORT, ICD, accessibilité, régénération) ; `vue_rasters` ne relance
   aucun calcul et indique, pour chaque groupe manquant, l'onglet de
   nemetonshiny qui le produit. Les séries par pixel restent dans
   nemetonshiny.
